@@ -31,6 +31,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -294,6 +295,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	}
 	if err := ensureColumn(db, "messages", "quoted_message_id", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.quoted_message_id column: %w", err)
+	}
+	if err := ensureColumn(db, "messages", "sticker_audio", "BLOB"); err != nil {
+		return fmt.Errorf("failed to ensure messages.sticker_audio column: %w", err)
 	}
 	return nil
 }
@@ -954,6 +958,38 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 	return err
 }
 
+func stickerAudioBytes(msg *waProto.Message) []byte {
+	audio := unwrapMessageContent(msg).GetStickerMessage().GetAudioMessage()
+	if audio == nil {
+		return nil
+	}
+	data, err := proto.Marshal(audio)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+func (store *MessageStore) StoreStickerAudio(id, chatJID string, audio []byte) error {
+	_, err := store.db.Exec("UPDATE messages SET sticker_audio = ? WHERE id = ? AND chat_jid = ?", audio, id, chatJID)
+	return err
+}
+
+func (store *MessageStore) LoadStickerAudio(id, chatJID string) (*waProto.AudioMessage, error) {
+	var data []byte
+	if err := store.db.QueryRow("SELECT sticker_audio FROM messages WHERE id = ? AND chat_jid = ?", id, chatJID).Scan(&data); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	audio := &waProto.AudioMessage{}
+	if err := proto.Unmarshal(data, audio); err != nil {
+		return nil, err
+	}
+	return audio, nil
+}
+
 // MarkMessageDeleted records a "delete for everyone" event by stamping
 // deleted_at on the target row. Content is preserved on purpose — the
 // local DB is an archive, and the value is in knowing the message was
@@ -1099,7 +1135,11 @@ func (store *MessageStore) GetChats() (map[string]time.Time, error) {
 // unwrapMessageContent normalizes raw history-sync envelopes using the same
 // whatsmeow parser used for live events. Already-unwrapped messages are unchanged.
 func unwrapMessageContent(msg *waProto.Message) *waProto.Message {
-	return (&events.Message{RawMessage: msg}).UnwrapRaw().Message
+	msg = (&events.Message{RawMessage: msg}).UnwrapRaw().Message
+	if inner := msg.GetAudioStickerMessage().GetMessage(); inner != nil {
+		return inner
+	}
+	return msg
 }
 
 // Extract text content from a message.
@@ -1280,6 +1320,12 @@ type ReactRequest struct {
 	Emoji     *string `json:"emoji"`      // reaction emoji; empty string removes the reaction
 }
 
+type SendStickerRequest struct {
+	Recipient string `json:"recipient"`
+	MessageID string `json:"message_id"`
+	ChatJID   string `json:"chat_jid"`
+}
+
 // classifyMediaPath maps a file extension to (whatsmeow upload type, MIME
 // type, persist-side category). Single source of truth for the upload path
 // (which needs the whatsmeow.MediaType + MIME) and the SQLite persist path
@@ -1309,6 +1355,14 @@ func classifyMediaPath(mediaPath string) (whatsmeow.MediaType, string, string) {
 		}
 		return whatsmeow.MediaDocument, "application/octet-stream", "document"
 	}
+}
+
+func webpStickerInfo(data []byte) (animated bool, width, height uint32) {
+	if len(data) < 30 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" || string(data[12:16]) != "VP8X" {
+		return false, 0, 0
+	}
+	readUint24 := func(b []byte) uint32 { return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 }
+	return data[20]&0x02 != 0, readUint24(data[24:27]) + 1, readUint24(data[27:30]) + 1
 }
 
 // outboundMediaRow derives the columns sendWhatsAppMessage persists for an
@@ -1353,6 +1407,8 @@ func applyChatEphemeralSettings(msg *waProto.Message, settings ChatEphemeralSett
 		msg.ExtendedTextMessage.ContextInfo = mergeEphemeralContextInfo(msg.ExtendedTextMessage.GetContextInfo(), settings)
 	case msg.ImageMessage != nil:
 		msg.ImageMessage.ContextInfo = mergeEphemeralContextInfo(msg.ImageMessage.GetContextInfo(), settings)
+	case msg.StickerMessage != nil:
+		msg.StickerMessage.ContextInfo = mergeEphemeralContextInfo(msg.StickerMessage.GetContextInfo(), settings)
 	case msg.AudioMessage != nil:
 		msg.AudioMessage.ContextInfo = mergeEphemeralContextInfo(msg.AudioMessage.GetContextInfo(), settings)
 	case msg.VideoMessage != nil:
@@ -1536,7 +1592,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string, sticker *outboundSticker) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -1584,6 +1640,9 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 
 		mediaType, mimeType, _ := classifyMediaPath(mediaPath)
+		if sticker != nil {
+			mediaType, mimeType = whatsmeow.MediaImage, "image/webp"
+		}
 
 		// Upload media to WhatsApp servers
 		upload, err = client.Upload(context.Background(), mediaData, mediaType)
@@ -1607,8 +1666,31 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 
 		// Create the appropriate message type based on media type
-		switch mediaType {
-		case whatsmeow.MediaImage:
+		switch {
+		case sticker != nil:
+			animated, width, height := webpStickerInfo(mediaData)
+			msg.StickerMessage = &waProto.StickerMessage{
+				Mimetype:      proto.String(mimeType),
+				URL:           &upload.URL,
+				DirectPath:    &upload.DirectPath,
+				MediaKey:      upload.MediaKey,
+				FileEncSHA256: upload.FileEncSHA256,
+				FileSHA256:    upload.FileSHA256,
+				FileLength:    &upload.FileLength,
+				IsAnimated:    proto.Bool(animated),
+			}
+			if width > 0 && height > 0 {
+				msg.StickerMessage.Width = proto.Uint32(width)
+				msg.StickerMessage.Height = proto.Uint32(height)
+			}
+			if len(sticker.audio) > 0 {
+				audioUpload, err := client.Upload(context.Background(), sticker.audio, whatsmeow.MediaAudio)
+				if err != nil {
+					return false, fmt.Sprintf("Error uploading sticker sound: %v", err)
+				}
+				msg.StickerMessage.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: stickerAudioMessage(audioUpload, sticker.audioMeta)}
+			}
+		case mediaType == whatsmeow.MediaImage:
 			msg.ImageMessage = &waProto.ImageMessage{
 				Caption:       proto.String(message),
 				Mimetype:      proto.String(mimeType),
@@ -1619,7 +1701,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 				FileSHA256:    upload.FileSHA256,
 				FileLength:    &upload.FileLength,
 			}
-		case whatsmeow.MediaAudio:
+		case mediaType == whatsmeow.MediaAudio:
 			// Handle ogg audio files
 			var seconds uint32 = 30 // Default fallback
 			var waveform []byte = nil
@@ -1649,7 +1731,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 				PTT:           proto.Bool(true),
 				Waveform:      waveform,
 			}
-		case whatsmeow.MediaVideo:
+		case mediaType == whatsmeow.MediaVideo:
 			msg.VideoMessage = &waProto.VideoMessage{
 				Caption:       proto.String(message),
 				Mimetype:      proto.String(mimeType),
@@ -1660,7 +1742,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 				FileSHA256:    upload.FileSHA256,
 				FileLength:    &upload.FileLength,
 			}
-		case whatsmeow.MediaDocument:
+		case mediaType == whatsmeow.MediaDocument:
 			msg.DocumentMessage = &waProto.DocumentMessage{
 				// outboundFileName, not a manual split on "/": the document
 				// filename travels to the recipient, and on Windows the path
@@ -1753,6 +1835,9 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 
 		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := outboundMediaRow(mediaPath, upload)
+		if sticker != nil {
+			mediaType = "sticker"
+		}
 
 		// Pass empty name so StoreChat preserves any existing resolved
 		// contact/group name; we don't have one available here and
@@ -1769,6 +1854,56 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	}
 
 	return true, fmt.Sprintf("Message sent to %s", recipient)
+}
+
+type outboundSticker struct {
+	audio     []byte
+	audioMeta *waProto.AudioMessage
+}
+
+func stickerAudioMessage(upload whatsmeow.UploadResponse, original *waProto.AudioMessage) *waProto.AudioMessage {
+	mimetype := original.GetMimetype()
+	if mimetype == "" {
+		mimetype = "audio/ogg; codecs=opus"
+	}
+	return &waProto.AudioMessage{
+		Mimetype:          proto.String(mimetype),
+		URL:               &upload.URL,
+		DirectPath:        &upload.DirectPath,
+		MediaKey:          upload.MediaKey,
+		FileEncSHA256:     upload.FileEncSHA256,
+		FileSHA256:        upload.FileSHA256,
+		FileLength:        &upload.FileLength,
+		Seconds:           proto.Uint32(max(original.GetSeconds(), 1)),
+		MediaKeyTimestamp: proto.Int64(time.Now().Unix()),
+	}
+}
+
+var downloadStickerAudio = func(client *whatsmeow.Client, audio *waProto.AudioMessage) ([]byte, error) {
+	return client.Download(context.Background(), audio)
+}
+
+func sendStoredSticker(client *whatsmeow.Client, messageStore *MessageStore, req SendStickerRequest) (bool, string) {
+	ok, mediaType, _, path, err := downloadMediaForMessage(client, messageStore, req.MessageID, req.ChatJID)
+	if err != nil || !ok {
+		return false, fmt.Sprintf("Failed to load sticker: %v", err)
+	}
+	if mediaType != "sticker" {
+		return false, fmt.Sprintf("Message is a %s, not a sticker", mediaType)
+	}
+	sticker := &outboundSticker{}
+	audioMeta, err := messageStore.LoadStickerAudio(req.MessageID, req.ChatJID)
+	if err != nil {
+		return false, fmt.Sprintf("Failed to load sticker sound: %v", err)
+	}
+	if audioMeta != nil {
+		audio, err := downloadStickerAudio(client, audioMeta)
+		if err != nil {
+			return false, fmt.Sprintf("Failed to download sticker sound: %v", err)
+		}
+		sticker.audio, sticker.audioMeta = audio, audioMeta
+	}
+	return sendWhatsAppMessage(client, messageStore, req.Recipient, "", path, "", "", "", nil, sticker)
 }
 
 // Extract quoted message info from ContextInfo
@@ -2177,6 +2312,11 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		// downloads, which look the row up by ID and would only fail again.
 		logger.Errorf("Failed to store message %s in %s (webhook still sent, media not downloaded): %v",
 			msg.Info.ID, chatJID, err)
+	}
+	if audio := stickerAudioBytes(msg.Message); stored && audio != nil {
+		if err := messageStore.StoreStickerAudio(msg.Info.ID, chatJID, audio); err != nil {
+			logger.Warnf("Failed to store sticker sound for %s: %v", msg.Info.ID, err)
+		}
 	}
 
 	var quotedIsFromMe *bool
@@ -2589,7 +2729,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 			req.Recipient, len(req.Message), resolvedMediaPath != "")
 
 		// Send the message
-		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
+		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions, nil)
 		fmt.Printf("← /api/send success=%v status=%q\n", success, message)
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
@@ -2764,6 +2904,24 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/send-sticker", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req SendStickerRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Recipient == "" || req.MessageID == "" || req.ChatJID == "" {
+			http.Error(w, "recipient, message_id, and chat_jid are required", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		success, message := sendStoredSticker(client, messageStore, req)
+		if !success {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: success, Message: message})
 	}))
 
 	// Handler for downloading media
@@ -3737,6 +3895,11 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					logger.Warnf("Failed to store history message: %v", err)
 				} else {
 					syncedCount++
+					if audio := stickerAudioBytes(msg.Message.Message); audio != nil {
+						if err := messageStore.StoreStickerAudio(msgID, chatJID, audio); err != nil {
+							logger.Warnf("Failed to store sticker sound for %s: %v", msgID, err)
+						}
+					}
 					// Log successful message storage
 					if mediaType != "" {
 						logger.Infof("Stored message: [%s] %s -> %s: [%s: %s] %s",
