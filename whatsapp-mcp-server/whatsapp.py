@@ -1239,6 +1239,34 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> tuple[bool,
         return False, f"Unexpected error: {str(e)}"
 
 
+def send_sticker(recipient: str, message_id: str, chat_jid: str) -> tuple[bool, str]:
+    try:
+        if not recipient:
+            return False, "Recipient must be provided"
+        if not message_id:
+            return False, "Message ID must be provided"
+        if not chat_jid:
+            return False, "Chat JID must be provided"
+
+        response = requests.post(
+            f"{WHATSAPP_API_BASE_URL}/send-sticker",
+            json={"recipient": recipient, "message_id": message_id, "chat_jid": chat_jid},
+            headers=_bridge_headers(),
+        )
+
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+
+
 def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
     try:
         # Validate input
