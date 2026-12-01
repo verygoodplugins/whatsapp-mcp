@@ -37,6 +37,9 @@ from whatsapp import (
     get_sender_name as whatsapp_get_sender_name,
 )
 from whatsapp import (
+    list_calls as whatsapp_list_calls,
+)
+from whatsapp import (
     list_chats as whatsapp_list_chats,
 )
 from whatsapp import (
@@ -315,6 +318,44 @@ def get_last_interaction(jid: str) -> dict[str, Any]:
     """
     message = whatsapp_get_last_interaction(jid)
     return message if message else {}
+
+
+@mcp.tool()
+def list_calls(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: str | None = None,
+    limit: int = 50,
+    page: int = 0,
+) -> list[dict[str, Any]]:
+    """List WhatsApp voice and video calls, newest first. Messages tools don't include calls.
+
+    To find when you last spoke with someone by phone: jid + result="ended" + limit=1.
+
+    Coverage: incoming calls are recorded live since the bridge was linked.
+    Outgoing calls, with talk time, come from the phone's own call log when the
+    phone syncs it (rows with source="call_log"). Incoming calls usually have no
+    talk time: duration_sec is null, but the call still happened.
+
+    Args:
+        jid: Contact phone number (e.g. "12025551234"), phone JID, LID, or group JID
+        after: ISO-8601 date string; only calls that started after it (no offset = UTC)
+        before: ISO-8601 date string; only calls that started before it (no offset = UTC)
+        result: Only calls with this outcome: ended (connected), answered (ongoing),
+            missed, rejected, unanswered (outgoing, not picked up), failed, scheduled,
+            unknown (call log gave no outcome), in_progress
+        limit: Max calls to return (default 50, max 500)
+        page: Page number for pagination (default 0)
+
+    Returns:
+        Calls with call_id, timestamp (UTC), chat_jid, chat_name, caller (incoming only),
+        direction, call_type (voice/video), is_group, result, duration_sec (talk time;
+        null when only live events were seen), ended_at (likewise), reason, source.
+    """
+    limit = max(1, min(limit, 500))
+    page = max(0, page)
+    return whatsapp_list_calls(jid=jid, after=after, before=before, result=result, limit=limit, page=page)
 
 
 @mcp.tool()
