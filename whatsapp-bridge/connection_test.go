@@ -198,3 +198,39 @@ func TestPairSuccessStillTimesOutAndCanRetryAuthentication(t *testing.T) {
 	c.reconnect()
 	waitConnection(t, c, "connected")
 }
+
+// A Connected event that arrives after the socket already dropped must not
+// leave the bridge "connected" forever: the watchdog reconnects it.
+func TestStaleConnectedAfterSocketDropReconnects(t *testing.T) {
+	c := newConnectionManager(true)
+	var socketUp atomic.Bool
+	attempts := &atomic.Int32{}
+	c.disconnect = func() {}
+	c.connect = func(context.Context) error {
+		attempts.Add(1)
+		socketUp.Store(true)
+		go c.handleEvent(&events.Connected{})
+		return nil
+	}
+	c.isConnected = socketUp.Load
+	t.Cleanup(c.close)
+	c.start()
+	waitConnection(t, c, "connected")
+
+	// Socket drops, then the late Connected event overrides the Disconnected one.
+	socketUp.Store(false)
+	c.handleEvent(&events.Disconnected{})
+	c.handleEvent(&events.Connected{})
+	if s := c.snapshot(); s.State != "connected" {
+		t.Fatalf("setup: wanted stale connected, got %+v", s)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for attempts.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if attempts.Load() < 2 {
+		t.Fatalf("stale connected state was never retried: %+v", c.snapshot())
+	}
+	waitConnection(t, c, "connected")
+}

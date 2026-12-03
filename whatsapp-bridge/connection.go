@@ -47,6 +47,11 @@ type connectionManager struct {
 	qrChannel      func(context.Context) (<-chan whatsmeow.QRChannelItem, error)
 	preparePairing func()
 	renderQR       func(string)
+	// isConnected reports whether the client's socket is actually open. A late
+	// events.Connected (emitted after a post-connect IQ fails on a socket that has
+	// already dropped) can otherwise leave the state "connected" forever with no
+	// retry, because auto-reconnect is disabled and no keepalive loop is running.
+	isConnected func() bool
 }
 
 func newConnectionManager(paired bool) *connectionManager {
@@ -258,6 +263,7 @@ func (c *connectionManager) start() {
 			case <-c.ctx.Done():
 				return
 			case <-ticker.C:
+				c.checkSocket()
 				c.mu.Lock()
 				retry := c.status.Paired && (c.status.State == "disconnected" || c.status.State == "error") && !time.Now().Before(c.nextRetry)
 				c.mu.Unlock()
@@ -267,6 +273,23 @@ func (c *connectionManager) start() {
 			}
 		}
 	}()
+}
+
+// checkSocket demotes a "connected" status whose socket is gone, so the retry
+// loop reconnects instead of trusting a stale Connected event.
+func (c *connectionManager) checkSocket() {
+	if c.isConnected == nil || c.snapshot().State != "connected" {
+		return
+	}
+	if c.isConnected() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.status.State == "connected" {
+		c.setLocked("disconnected", "Lost the WhatsApp socket. Retrying shortly.", "socket_closed")
+		c.nextRetry = time.Now()
+	}
 }
 func (c *connectionManager) close() {
 	c.mu.Lock()
