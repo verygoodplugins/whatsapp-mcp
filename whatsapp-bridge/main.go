@@ -2141,9 +2141,17 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	quotedMessageId, quotedSender, quotedContent := extractQuotedMessageInfo(msg.Message)
 	mentionedJIDs := extractMentionedJIDs(msg.Message)
 
-	// Skip if there's no content and no media
+	// No content and no media: housekeeping (keys, edits, votes) stays
+	// unstored; a message of a type we don't parse is logged and stored with
+	// whatever text it carries rather than dropped (see unhandled.go).
 	if content == "" && mediaType == "" {
-		return
+		kinds, text := describeUnhandled(msg.Message)
+		if len(kinds) == 0 {
+			return
+		}
+		content = unhandledContent(kinds, text)
+		logger.Warnf("Unhandled message type %s for %s in %s: stored %d chars",
+			strings.Join(kinds, ","), msg.Info.ID, chatJID, len(content))
 	}
 
 	// Advance the chat's last_message_time now that we know a message row will
@@ -3655,9 +3663,15 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				// Log the message content for debugging
 				logger.Infof("Message content: %v, Media Type: %v", content, mediaType)
 
-				// Skip messages with no content and no media
+				// Same fallback as the live path for unparsed message types.
 				if content == "" && mediaType == "" {
-					continue
+					kinds, text := describeUnhandled(msg.Message.Message)
+					if len(kinds) == 0 {
+						continue
+					}
+					content = unhandledContent(kinds, text)
+					logger.Infof("Unhandled history message type %s for %s in %s",
+						strings.Join(kinds, ","), histMsgID, chatJID)
 				}
 
 				// Determine sender. History-sync rows do not carry SenderAlt,
