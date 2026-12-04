@@ -818,6 +818,13 @@ active and archived chats. The fix does not
 retroactively restore text skipped by an older bridge: the affected messages
 must be delivered again through history sync, subject to the phone's limits.
 
+Message types the bridge does not parse yet (polls, events, newer business
+cards and the like) are not dropped: live and history-synced messages are
+stored with whatever readable text they carry, or the placeholder
+`[unsupported WhatsApp message: <type>]` when they have none, and the bridge
+logs the type. Housekeeping-only messages (encryption keys, edits, revokes,
+poll votes) are still not stored.
+
 Chat activity timestamps follow the newest history message stored as supported
 text or media. Protocol-only entries do not advance chat activity. Their read
 and disappearing-message settings are retained, while metadata-only rows are
