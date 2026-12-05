@@ -31,6 +31,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -295,7 +296,7 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "quoted_message_id", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.quoted_message_id column: %w", err)
 	}
-	return nil
+	return ensureCallLogColumns(db)
 }
 
 func ensureColumn(db *sql.DB, tableName, columnName, columnSpec string) error {
@@ -1012,43 +1013,50 @@ func (store *MessageStore) GetMessages(chatJID string, limit int) ([]Message, er
 //                       if result == "answered"    → "ended"
 //                       otherwise preserve existing (rejected stays rejected)
 
-// StoreCallOffer inserts a new call row when an offer event arrives. Uses
-// INSERT OR IGNORE so duplicate offer events (rare but possible) don't clobber
-// a call already in a later lifecycle state.
+// StoreCallOffer inserts a new call row when an offer event arrives. A call
+// gets one row whatever JID form it was first keyed by: a row already stored
+// for the call ID (a duplicate offer, or the phone's call-log record, which
+// may name the peer by phone JID where live events use the LID) is left
+// alone. The Mark* updates match on call ID alone for the same reason.
+// Timestamps are stored in UTC so text order is time order (call_log.go
+// stores UTC too).
 func (store *MessageStore) StoreCallOffer(callID, chatJID, fromJID string, timestamp time.Time, isFromMe bool, callType string, isGroup bool) error {
 	_, err := store.db.Exec(
-		`INSERT OR IGNORE INTO calls
+		`INSERT INTO calls
 		 (call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group, result)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'in_progress')`,
-		callID, chatJID, fromJID, timestamp, isFromMe, callType, isGroup,
+		 SELECT ?, ?, ?, ?, ?, ?, ?, 'in_progress'
+		 WHERE NOT EXISTS (SELECT 1 FROM calls WHERE call_id = ?)`,
+		callID, chatJID, fromJID, timestamp.UTC(), isFromMe, callType, isGroup, callID,
 	)
 	return err
 }
 
 // MarkCallAnswered records that the offer was accepted.
-func (store *MessageStore) MarkCallAnswered(callID, chatJID string) error {
+func (store *MessageStore) MarkCallAnswered(callID string) error {
 	_, err := store.db.Exec(
 		`UPDATE calls SET result = 'answered'
-		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress'`,
-		callID, chatJID,
+		 WHERE call_id = ? AND result = 'in_progress'`,
+		callID,
 	)
 	return err
 }
 
 // MarkCallRejected records that the call was explicitly rejected.
-func (store *MessageStore) MarkCallRejected(callID, chatJID string) error {
+func (store *MessageStore) MarkCallRejected(callID string) error {
 	_, err := store.db.Exec(
 		`UPDATE calls SET result = 'rejected'
-		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress'`,
-		callID, chatJID,
+		 WHERE call_id = ? AND result = 'in_progress'`,
+		callID,
 	)
 	return err
 }
 
 // MarkCallTerminated records the end of a call, computing duration from the
 // offer timestamp. Infers final result when the call was still in_progress
-// (meaning no accept was seen → the call was missed).
-func (store *MessageStore) MarkCallTerminated(callID, chatJID, reason string, endedAt time.Time) error {
+// (meaning no accept was seen → the call was missed). A row the phone's call
+// log already wrote is left alone: its outcome and talk time are the real
+// ones, while a linked device's terminate can mark only the end of ringing.
+func (store *MessageStore) MarkCallTerminated(callID, reason string, endedAt time.Time) error {
 	// ROUND before CAST: julianday() arithmetic produces a float and CAST truncates
 	// toward zero, so a 90-second call would otherwise record as 89.
 	_, err := store.db.Exec(
@@ -1061,8 +1069,8 @@ func (store *MessageStore) MarkCallTerminated(callID, chatJID, reason string, en
 				WHEN 'answered'    THEN 'ended'
 				ELSE result
 			END
-		 WHERE call_id = ? AND chat_jid = ?`,
-		endedAt, endedAt, reason, callID, chatJID,
+		 WHERE call_id = ? AND source = 'live'`,
+		endedAt.UTC(), endedAt.UTC(), reason, callID,
 	)
 	return err
 }
@@ -3237,22 +3245,29 @@ func main() {
 			isGroup := v.Type == "group" || !v.BasicCallMeta.GroupJID.IsEmpty()
 			handleCallOffer(client, messageStore, v.BasicCallMeta, callType, isGroup, logger)
 
+		case *events.AppState:
+			// The phone's call log (outgoing calls and real talk time
+			// included). See call_log.go.
+			if rec := v.GetCallLogAction().GetCallLogRecord(); rec != nil {
+				storeCallLogRecords(client, messageStore, []*waSyncAction.CallLogRecord{rec}, logger)
+			}
+
 		case *events.CallAccept:
-			if err := messageStore.MarkCallAnswered(v.CallID, callChatJID(v.BasicCallMeta)); err != nil {
+			if err := messageStore.MarkCallAnswered(v.CallID); err != nil {
 				logger.Warnf("Failed to mark call answered: %v", err)
 			} else {
 				logger.Infof("Call answered: id=%s", v.CallID)
 			}
 
 		case *events.CallReject:
-			if err := messageStore.MarkCallRejected(v.CallID, callChatJID(v.BasicCallMeta)); err != nil {
+			if err := messageStore.MarkCallRejected(v.CallID); err != nil {
 				logger.Warnf("Failed to mark call rejected: %v", err)
 			} else {
 				logger.Infof("Call rejected: id=%s", v.CallID)
 			}
 
 		case *events.CallTerminate:
-			if err := messageStore.MarkCallTerminated(v.CallID, callChatJID(v.BasicCallMeta), v.Reason, v.Timestamp); err != nil {
+			if err := messageStore.MarkCallTerminated(v.CallID, v.Reason, v.Timestamp); err != nil {
 				logger.Warnf("Failed to mark call terminated: %v", err)
 			} else {
 				logger.Infof("Call terminated: id=%s reason=%q", v.CallID, v.Reason)
@@ -3748,6 +3763,11 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				}
 			}
 		}
+	}
+
+	if records := historySync.Data.GetCallLogRecords(); len(records) > 0 {
+		stored := storeCallLogRecords(client, messageStore, records, logger)
+		logger.Infof("Stored %d of %d call-log records from history sync", stored, len(records))
 	}
 
 	fmt.Printf("History sync complete. Stored %d messages.\n", syncedCount)

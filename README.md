@@ -24,7 +24,7 @@ A Model Context Protocol (MCP) server for WhatsApp, enabling Claude to read and 
 - **Send Messages**: Send text messages to individuals or groups
 - **Read Receipts**: Explicitly mark selected messages as read across linked devices
 - **Media Support**: Send and download images, videos, documents, and voice messages
-- **Call History**: Capture incoming voice/video calls into a local SQLite table (live, 1:1 and group)
+- **Call History**: Incoming calls captured live, plus the phone's own call log (outgoing calls, talk time) when it syncs; read with `list_calls`
 - **Webhook Integration**: Forward incoming messages to external services
 - **Local Storage**: All messages stored locally in SQLite - only sent to Claude when you allow it
 
@@ -866,6 +866,25 @@ inserted with `result='in_progress'`. Subsequent `CallAccept` /
 sequence. See the state-machine comment above `StoreCallOffer` in `main.go`
 for the exact transitions.
 
+The phone also syncs its own call log to linked devices, as `call_log`
+app-state mutations and as `callLogRecords` in the pairing history sync.
+Each record overwrites the live row for the same `call_id`, or adds one: that is how outgoing calls, calls
+from before the bridge was linked, and real talk time get in. Live events
+that arrive after a call-log record don't overwrite it. In practice, a phone
+has been seen to sync records only for calls it placed, so incoming calls
+answered on the phone keep their live row and have no known talk time. The
+first stored record and the first few skipped ones are logged raw. See
+`call_log.go`.
+
+### Reading calls (`list_calls`)
+
+Newest first. Filters: `jid` (phone number, phone JID, LID or group JID;
+LID-keyed rows match a phone number), `after` / `before` (ISO-8601,
+exclusive; no offset means UTC), `result`, `limit`, `page`. Each call reports `direction`,
+`call_type`, `result`, `chat_name`, `caller` and `source`. `duration_sec` is
+talk time from the phone's call log; it is `null` for `live` rows, whose
+stored duration is only how long the call rang on the linked device.
+
 ### Schema
 
 ```sql
@@ -878,21 +897,35 @@ CREATE TABLE calls (
     call_type TEXT,         -- 'voice' or 'video'
     is_group BOOLEAN,
     result TEXT,            -- 'in_progress' | 'answered' | 'ended' |
-                            --   'missed' | 'rejected'
-    duration_sec INTEGER,   -- computed when the call terminates
+                            --   'missed' | 'rejected'; call log adds
+                            --   'unanswered' | 'failed' | 'scheduled' |
+                            --   'unknown'
+    duration_sec INTEGER,   -- live: offer to terminate as seen here (ring
+                            --   time if answered on the phone); call_log:
+                            --   talk time
     ended_at TIMESTAMP,
     reason TEXT,            -- terminate reason string from whatsmeow
+    source TEXT NOT NULL DEFAULT 'live',  -- or 'call_log'; added by migration
     PRIMARY KEY (call_id, chat_jid)
 );
 ```
 
 ### Caveats
 
-- **Outbound calls are not captured.** WhatsApp's primary device handles
-  calls it initiates without notifying linked devices, so the bridge never
-  sees an event for them.
-- **Call results only reflect what the bridge saw.** If the bridge is
-  offline when a call happens, the events are lost.
+- **Outbound calls come only from the phone's call log.** WhatsApp's
+  primary device handles calls it initiates without sending linked devices
+  live events. If the phone doesn't sync its call log, they're missing.
+- **Live rows only reflect what the bridge saw.** If the bridge is offline
+  when a call happens, its events are lost (the call log can still fill it in).
+- **Deleting a call from the phone's log doesn't remove it here.** Call-log
+  deletions (`delete_individual_call_log`) aren't handled, so the call stays
+  in `calls`.
+- **Incoming calls usually have no talk time.** The phone's call log has
+  been seen to include only calls it placed. An incoming call answered on
+  the phone stays a `live` row, whose duration is ring time.
+- **Call-log unit assumption.** `startTime` above 1e11 is read as
+  milliseconds and `duration` as the same unit. The unit is undocumented;
+  records from a real phone gave plausible times and durations.
 - **1:1 calls default to `call_type='voice'`.** `CallOffer` events don't
   expose media type directly (it's buried in the binary call data). Group
   calls via `CallOfferNotice` include a `Media` field and are recorded
