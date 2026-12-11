@@ -124,7 +124,30 @@ func pathWithin(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-func mediaDownloadStorePaths(chatJID, mediaType, messageID string, timestamp time.Time) (string, string, string, error) {
+// documentExtension returns the lower-case extension of a document's original
+// file name (".pdf" for "Contract.PDF"), or "" when the name has none or it is
+// not 1-10 ASCII letters and digits. The name comes from the sender, so nothing
+// else of it reaches the path. Documents are stored under a generated name, and
+// readers that choose a format by extension (PDF viewers, an agent's file
+// reader) cannot open them without it.
+func documentExtension(originalName string) string {
+	ext := strings.ToLower(filepath.Ext(originalName))
+	if len(ext) < 2 || len(ext) > 11 {
+		return ""
+	}
+	for _, r := range ext[1:] {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return ""
+		}
+	}
+	return ext
+}
+
+// mediaDownloadStorePaths returns where a message's media is stored: the chat's
+// directory, the file's path and its name. originalName is the name stored for
+// the message (a document's own file name); only a document's extension is
+// taken from it.
+func mediaDownloadStorePaths(chatJID, mediaType, messageID string, timestamp time.Time, originalName string) (string, string, string, error) {
 	chatComponent := strings.ReplaceAll(chatJID, ":", "_")
 	if err := validateStorePathComponent("chat JID", chatComponent); err != nil {
 		return "", "", "", err
@@ -158,6 +181,8 @@ func mediaDownloadStorePaths(chatJID, mediaType, messageID string, timestamp tim
 		ext = ".ogg"
 	case "sticker":
 		ext = ".webp"
+	case "document":
+		ext = documentExtension(originalName)
 	}
 	filename := fmt.Sprintf("%s_%s_%s%s", mediaType, timestamp.Format("20060102_150405"), messageID, ext)
 
@@ -2360,20 +2385,42 @@ func hasCompleteMediaInfo(url string, mediaKey, fileSHA256, fileEncSHA256 []byte
 	return url != "" && len(mediaKey) != 0 && len(fileSHA256) != 0 && len(fileEncSHA256) != 0 && fileLength != 0
 }
 
+// adoptExtensionlessDocument moves a document stored before documents kept
+// their extension (see documentExtension) to localPath, its path now, so it
+// is not downloaded again: WhatsApp expires media after a few weeks. Nothing
+// happens when localPath exists or there is no such older file.
+func adoptExtensionlessDocument(chatJID, messageID string, timestamp time.Time, localPath string) {
+	_, legacyPath, _, err := mediaDownloadStorePaths(chatJID, "document", messageID, timestamp, "")
+	if err != nil || legacyPath == localPath {
+		return
+	}
+	if _, err := os.Lstat(localPath); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if info, err := os.Lstat(legacyPath); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if err := os.Rename(legacyPath, localPath); err != nil {
+		fmt.Printf("Could not give %s its extension: %v\n", legacyPath, err)
+		return
+	}
+	fmt.Printf("📁 Renamed %s to %s\n", filepath.Base(legacyPath), filepath.Base(localPath))
+}
+
 // Function to download media from a message
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
 	// Query the database for the message including timestamp
-	var mediaType, url string
+	var mediaType, url, originalName string
 	var mediaKey, fileSHA256, fileEncSHA256 []byte
 	var fileLength uint64
 	var timestamp time.Time
 	var err error
 
-	// Get media info AND timestamp from the database
+	// Get media info, timestamp and the stored file name from the database
 	err = messageStore.db.QueryRow(
-		"SELECT media_type, url, media_key, file_sha256, file_enc_sha256, file_length, timestamp FROM messages WHERE id = ? AND chat_jid = ?",
+		"SELECT media_type, url, media_key, file_sha256, file_enc_sha256, file_length, timestamp, COALESCE(filename, '') FROM messages WHERE id = ? AND chat_jid = ?",
 		messageID, chatJID,
-	).Scan(&mediaType, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength, &timestamp)
+	).Scan(&mediaType, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength, &timestamp, &originalName)
 
 	if err != nil {
 		return false, "", "", "", fmt.Errorf("failed to find message: %v", err)
@@ -2384,9 +2431,9 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("not a media message")
 	}
 
-	// Rebuild the path from (timestamp, messageID) — it must match
-	// extractMediaInfo and remain inside store/ even for malformed IDs.
-	chatDir, localPath, filename, err := mediaDownloadStorePaths(chatJID, mediaType, messageID, timestamp)
+	// Rebuild the path from (timestamp, messageID, a document's extension) —
+	// it must remain inside store/ even for malformed IDs.
+	chatDir, localPath, filename, err := mediaDownloadStorePaths(chatJID, mediaType, messageID, timestamp, originalName)
 	if err != nil {
 		return false, "", "", "", err
 	}
@@ -2395,6 +2442,10 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	// downloaded media can include private images/documents/voice notes.
 	if err := ensureOwnerOnlyDirectory(chatDir); err != nil {
 		return false, "", "", "", fmt.Errorf("failed to create chat directory: %v", err)
+	}
+
+	if mediaType == "document" {
+		adoptExtensionlessDocument(chatJID, messageID, timestamp, localPath)
 	}
 
 	// mediaDownloadStorePaths returns an absolute, store-confined path.

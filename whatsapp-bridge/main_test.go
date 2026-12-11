@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -3115,7 +3116,7 @@ func TestMediaDownloadStorePathsPreserveStandardJIDs(t *testing.T) {
 		"120363000000000000@g.us",
 	} {
 		t.Run(chatJID, func(t *testing.T) {
-			chatDir, mediaPath, filename, err := mediaDownloadStorePaths(chatJID, "image", "media-message", timestamp)
+			chatDir, mediaPath, filename, err := mediaDownloadStorePaths(chatJID, "image", "media-message", timestamp, "")
 			if err != nil {
 				t.Fatalf("mediaDownloadStorePaths() error: %v", err)
 			}
@@ -3145,10 +3146,155 @@ func TestMediaDownloadStorePathsRejectTraversalIdentifiers(t *testing.T) {
 		{name: "message windows traversal", chatJID: "15551234567@s.whatsapp.net", messageID: `..\\outside`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, _, err := mediaDownloadStorePaths(tc.chatJID, "image", tc.messageID, timestamp); err == nil {
+			if _, _, _, err := mediaDownloadStorePaths(tc.chatJID, "image", tc.messageID, timestamp, ""); err == nil {
 				t.Fatal("expected traversal identifier to be rejected")
 			}
 		})
+	}
+}
+
+func TestDocumentExtension(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"Lease agreement.pdf", ".pdf"},
+		{"Contract.PDF", ".pdf"},
+		{"notes.backup.json", ".json"},
+		{"app-2026.12.09.3.apk", ".apk"},
+		{`C:\Users\someone\outbox\brief.docx`, ".docx"},
+		{"ten.abcdefghij", ".abcdefghij"},
+		{"eleven.abcdefghijk", ""},
+		{"no extension", ""},
+		{"", ""},
+		{"trailing dot.", ""},
+		{"spaced.pdf ", ""},
+		{"nested.p/df", ""},
+		{"traversal.pdf/..", ""},
+		{"unicode.pdé", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := documentExtension(tc.name); got != tc.want {
+				t.Fatalf("documentExtension(%q) = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMediaDownloadStorePathsDocumentKeepsItsExtension(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	timestamp := time.Date(2026, time.September, 23, 12, 0, 0, 0, time.UTC)
+	chatJID := "120363000000000000@g.us"
+
+	for _, tc := range []struct {
+		originalName string
+		want         string
+	}{
+		{"Lease agreement.PDF", "document_20260923_120000_doc-message.pdf"},
+		{"", "document_20260923_120000_doc-message"},
+		{"../../outside/evil.sh/..", "document_20260923_120000_doc-message"},
+	} {
+		t.Run(tc.originalName, func(t *testing.T) {
+			chatDir, mediaPath, filename, err := mediaDownloadStorePaths(chatJID, "document", "doc-message", timestamp, tc.originalName)
+			if err != nil {
+				t.Fatalf("mediaDownloadStorePaths() error: %v", err)
+			}
+			if want := filepath.Join(chatDir, tc.want); mediaPath != want || filename != tc.want {
+				t.Fatalf("media path = (%q, %q), want (%q, %q)", mediaPath, filename, want, tc.want)
+			}
+		})
+	}
+
+	// Only documents take an extension from the stored name.
+	_, _, filename, err := mediaDownloadStorePaths(chatJID, "image", "img-message", timestamp, "photo.png")
+	if err != nil {
+		t.Fatalf("mediaDownloadStorePaths() error: %v", err)
+	}
+	if want := "image_20260923_120000_img-message.jpg"; filename != want {
+		t.Fatalf("image filename = %q, want %q", filename, want)
+	}
+}
+
+// storeTestDocument stores a document message the way the bridge does: the
+// filename column holds the sender's own file name.
+func storeTestDocument(t *testing.T, messageStore *MessageStore, chatJID, messageID, originalName string, timestamp time.Time) {
+	t.Helper()
+	if err := messageStore.StoreChat(chatJID, "", timestamp); err != nil {
+		t.Fatalf("store chat: %v", err)
+	}
+	if err := messageStore.StoreMessage(
+		messageID, chatJID, "15557654321@s.whatsapp.net", "", timestamp, false,
+		"document", originalName, "https://example.invalid/media", []byte("media-key"),
+		make([]byte, 32), make([]byte, 32), 1, "",
+	); err != nil {
+		t.Fatalf("store document message: %v", err)
+	}
+}
+
+func TestDownloadMediaSavesDocumentWithItsExtension(t *testing.T) {
+	t.Chdir(t.TempDir())
+	messageStore := newTestMessageStore(t)
+	chatJID := "15551234567@s.whatsapp.net"
+	timestamp := time.Date(2026, time.September, 23, 12, 0, 0, 0, time.UTC)
+	storeTestDocument(t, messageStore, chatJID, "doc-message", "Lease.pdf", timestamp)
+
+	originalDownload := downloadMediaData
+	downloadMediaData = func(_ *whatsmeow.Client, _ *MediaDownloader) ([]byte, error) {
+		return []byte("%PDF-1.4"), nil
+	}
+	t.Cleanup(func() { downloadMediaData = originalDownload })
+
+	success, mediaType, filename, mediaPath, err := downloadMedia(nil, messageStore, "doc-message", chatJID)
+	if err != nil || !success {
+		t.Fatalf("downloadMedia() = (%v, %v)", success, err)
+	}
+	if mediaType != "document" || filename != "document_20260923_120000_doc-message.pdf" || filepath.Base(mediaPath) != filename {
+		t.Fatalf("downloadMedia() = (%q, %q, %q)", mediaType, filename, mediaPath)
+	}
+	if data, err := os.ReadFile(mediaPath); err != nil || string(data) != "%PDF-1.4" {
+		t.Fatalf("saved document = (%q, %v)", data, err)
+	}
+	assertPermissionBits(t, mediaPath, 0o600)
+}
+
+func TestDownloadMediaGivesAnOlderDocumentItsExtension(t *testing.T) {
+	t.Chdir(t.TempDir())
+	messageStore := newTestMessageStore(t)
+	chatJID := "15551234567@s.whatsapp.net"
+	timestamp := time.Date(2026, time.September, 23, 12, 0, 0, 0, time.UTC)
+	storeTestDocument(t, messageStore, chatJID, "doc-message", "Lease.pdf", timestamp)
+
+	// Saved before documents kept their extension. WhatsApp may have expired
+	// the media since, so it must be reused, not downloaded again.
+	chatDir := filepath.Join("store", chatJID)
+	if err := os.MkdirAll(chatDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(chatDir, "document_20260923_120000_doc-message")
+	if err := os.WriteFile(legacyPath, []byte("saved earlier"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalDownload := downloadMediaData
+	downloadMediaData = func(_ *whatsmeow.Client, _ *MediaDownloader) ([]byte, error) {
+		t.Error("downloaded again instead of reusing the saved document")
+		return nil, errors.New("media expired")
+	}
+	t.Cleanup(func() { downloadMediaData = originalDownload })
+
+	success, _, filename, mediaPath, err := downloadMedia(nil, messageStore, "doc-message", chatJID)
+	if err != nil || !success {
+		t.Fatalf("downloadMedia() = (%v, %v)", success, err)
+	}
+	if filename != "document_20260923_120000_doc-message.pdf" || filepath.Base(mediaPath) != filename {
+		t.Fatalf("downloadMedia() = (%q, %q)", filename, mediaPath)
+	}
+	if data, err := os.ReadFile(mediaPath); err != nil || string(data) != "saved earlier" {
+		t.Fatalf("document = (%q, %v)", data, err)
+	}
+	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the extensionless file is still there: %v", err)
 	}
 }
 
