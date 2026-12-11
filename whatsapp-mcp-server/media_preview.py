@@ -6,13 +6,15 @@ path, so images and videos are unreachable for it even though the server has
 full access to the messages.
 
 This module turns a media file into JPEG bytes: an image as itself, a video as
-its first frame. Everything is downscaled first, because a single modern phone
-photo is several megabytes and would flood the context of whatever asked for
-it.
+its first frame, a PDF one page at a time (poppler's pdftoppm), which works for
+scanned documents with no text in them too. Everything is downscaled first,
+because a single modern phone photo is several megabytes and would flood the
+context of whatever asked for it.
 """
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 # Voice notes are handled by transcription, not by rendering.
@@ -26,6 +28,7 @@ DEFAULT_MAX_DIMENSION = 1024
 MIN_MAX_DIMENSION = 1
 MAX_MAX_DIMENSION = 2048
 FFMPEG_TIMEOUT_SECONDS = 60
+PDF_TIMEOUT_SECONDS = 60
 
 
 class PreviewError(RuntimeError):
@@ -142,3 +145,109 @@ def render_preview(
         raise PreviewError(f"Could not render this media within {FFMPEG_TIMEOUT_SECONDS} seconds") from exc
     finally:
         destination.unlink(missing_ok=True)
+
+
+def is_pdf(path: str | Path) -> bool:
+    """True when the file is a PDF, by its signature rather than its name."""
+    try:
+        with Path(path).open("rb") as media_file:
+            # The header may follow up to 1 KiB of other bytes.
+            return b"%PDF-" in media_file.read(1024)
+    except OSError:
+        return False
+
+
+def pdf_tools_available() -> bool:
+    return shutil.which("pdfinfo") is not None and shutil.which("pdftoppm") is not None
+
+
+def resolve_pdf_page(page: int, pages: int) -> int:
+    """The page number for a requested page: 1 is the first, -1 the last."""
+    if not isinstance(page, int) or isinstance(page, bool):
+        raise PreviewError("page must be an integer")
+    if pages < 1:
+        raise PreviewError("This PDF has no pages")
+    number = page if page > 0 else pages + 1 + page
+    if page == 0 or not 1 <= number <= pages:
+        noun = "page" if pages == 1 else "pages"
+        raise PreviewError(f"This PDF has {pages} {noun}: ask for page 1 to {pages}, or -1 for the last")
+    return number
+
+
+def _run_pdf_tool(command: list[str]) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            check=False,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            timeout=PDF_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PreviewError(f"Could not read this PDF within {PDF_TIMEOUT_SECONDS} seconds") from exc
+
+
+def pdf_page_count(source: Path) -> int:
+    """The number of pages, from pdfinfo."""
+    result = _run_pdf_tool(["pdfinfo", str(source)])
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()[:200]
+        if "password" in detail.lower():
+            raise PreviewError("This PDF is password-protected, so it cannot be shown")
+        raise PreviewError(f"Could not open this PDF: {detail}")
+    for line in result.stdout.decode(errors="replace").splitlines():
+        name, _, value = line.partition(":")
+        if name == "Pages" and value.strip().isdigit():
+            return int(value)
+    raise PreviewError("Could not tell how many pages this PDF has")
+
+
+def render_pdf_page(
+    path: str | Path,
+    page: int = 1,
+    max_dimension: int = DEFAULT_MAX_DIMENSION,
+    work_dir: str | Path | None = None,
+) -> tuple[bytes, int, int]:
+    """Return ``(jpeg_bytes, page_number, page_count)`` for one page of a PDF.
+
+    ``page`` counts from 1, or from the end when negative (-1 is the last). The
+    page is scaled so its longest edge is ``max_dimension`` pixels.
+
+    Raises:
+        PreviewError: when poppler is missing, the PDF cannot be opened (damaged
+            or password-protected), it has no such page, or rendering fails.
+    """
+    source = Path(path)
+    validate_max_dimension(max_dimension)
+    if not source.is_file():
+        raise PreviewError(f"Media file not found: {source}")
+    if not pdf_tools_available():
+        raise PreviewError("poppler-utils (pdfinfo and pdftoppm) is required to show a PDF")
+
+    pages = pdf_page_count(source)
+    number = resolve_pdf_page(page, pages)
+    with tempfile.TemporaryDirectory(dir=work_dir) as out_dir:
+        prefix = Path(out_dir) / "page"
+        result = _run_pdf_tool(
+            [
+                "pdftoppm",
+                "-f",
+                str(number),
+                "-l",
+                str(number),
+                "-singlefile",
+                "-jpeg",
+                "-jpegopt",
+                "quality=85",
+                "-scale-to",
+                str(max_dimension),
+                str(source),
+                str(prefix),
+            ]
+        )
+        output = prefix.with_suffix(".jpg")
+        if result.returncode != 0 or not output.exists():
+            detail = result.stderr.decode(errors="replace").strip()[:200]
+            raise PreviewError(f"Could not render page {number} of this PDF: {detail}")
+        return output.read_bytes(), number, pages

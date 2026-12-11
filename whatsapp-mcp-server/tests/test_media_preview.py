@@ -167,3 +167,134 @@ def test_ffmpeg_failure_surfaces_its_reason(tmp_path, monkeypatch):
     with pytest.raises(media_preview.PreviewError) as excinfo:
         media_preview.render_preview(source)
     assert "Invalid data found" in str(excinfo.value)
+
+
+def _pdf(page_count):
+    """A small valid PDF with one line of text on each page."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
+    kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(page_count))
+    objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {page_count} >>".encode())
+    font = 3 + 2 * page_count
+    for i in range(page_count):
+        stream = f"BT /F1 24 Tf 20 60 Td (page {i + 1}) Tj ET".encode()
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents {4 + 2 * i} 0 R "
+            f"/Resources << /Font << /F1 {font} 0 R >> >> >>".encode()
+        )
+        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (b"%PDF-1.7\n...", True),
+        (b"\xef\xbb\xbfjunk before the header %PDF-1.4\n", True),
+        (b"x" * 1100 + b"%PDF-1.4", False),
+        (b"\xff\xd8\xff\xe0jpeg", False),
+    ],
+)
+def test_pdfs_are_recognised_by_their_header_not_their_name(tmp_path, data, expected):
+    assert media_preview.is_pdf(_write(tmp_path / "document_1", data)) is expected
+
+
+def test_is_pdf_is_false_for_a_missing_file(tmp_path):
+    assert media_preview.is_pdf(tmp_path / "gone.pdf") is False
+
+
+@pytest.mark.parametrize(
+    ("page", "pages", "expected"),
+    [(1, 7, 1), (7, 7, 7), (-1, 7, 7), (-7, 7, 1), (1, 1, 1), (-1, 1, 1)],
+)
+def test_pdf_pages_count_from_the_start_or_the_end(page, pages, expected):
+    assert media_preview.resolve_pdf_page(page, pages) == expected
+
+
+@pytest.mark.parametrize(("page", "pages"), [(0, 7), (8, 7), (-8, 7), (True, 7), (2, 1)])
+def test_a_page_the_pdf_does_not_have_is_refused(page, pages):
+    with pytest.raises(media_preview.PreviewError):
+        media_preview.resolve_pdf_page(page, pages)
+
+
+def test_out_of_range_page_says_how_many_pages_there_are():
+    with pytest.raises(
+        media_preview.PreviewError, match="This PDF has 7 pages: ask for page 1 to 7, or -1 for the last"
+    ):
+        media_preview.resolve_pdf_page(9, 7)
+
+
+def _completed(returncode=0, stdout=b"", stderr=b""):
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_page_count_comes_from_pdfinfo(tmp_path, monkeypatch):
+    info = b"Producer:        iOS Version 26.6.1 Quartz PDFContext\nPages:           7\nEncrypted:       no\n"
+    monkeypatch.setattr(media_preview.subprocess, "run", lambda *_a, **_k: _completed(stdout=info))
+    assert media_preview.pdf_page_count(tmp_path / "doc.pdf") == 7
+
+
+def test_password_protected_pdf_is_reported_as_such(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        media_preview.subprocess,
+        "run",
+        lambda *_a, **_k: _completed(returncode=1, stderr=b"Command Line Error: Incorrect password\n"),
+    )
+    with pytest.raises(media_preview.PreviewError, match="password-protected"):
+        media_preview.pdf_page_count(tmp_path / "doc.pdf")
+
+
+def test_pdf_without_poppler_fails_loudly(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_preview.shutil, "which", lambda _: None)
+    with pytest.raises(media_preview.PreviewError, match="poppler-utils"):
+        media_preview.render_pdf_page(_write(tmp_path / "doc.pdf", _pdf(1)))
+
+
+def test_pdf_render_failure_surfaces_its_reason(tmp_path, monkeypatch):
+    def fake_run(command, **_kwargs):
+        if command[0] == "pdfinfo":
+            return _completed(stdout=b"Pages: 2\n")
+        return _completed(returncode=99, stderr=b"Syntax Error: broken page")
+
+    monkeypatch.setattr(media_preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(media_preview.subprocess, "run", fake_run)
+    with pytest.raises(media_preview.PreviewError, match="page 2 of this PDF: Syntax Error: broken page"):
+        media_preview.render_pdf_page(_write(tmp_path / "doc.pdf", _pdf(2)), page=-1)
+
+
+def test_pdf_render_timeout_is_reported(tmp_path, monkeypatch):
+    def slow(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(media_preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(media_preview.subprocess, "run", slow)
+    with pytest.raises(media_preview.PreviewError, match="within 60 seconds"):
+        media_preview.render_pdf_page(_write(tmp_path / "doc.pdf", _pdf(1)))
+
+
+@pytest.mark.skipif(not media_preview.pdf_tools_available(), reason="poppler-utils is not installed")
+def test_a_real_pdf_page_renders_as_a_scaled_jpeg(tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    document = _write(tmp_path / "doc.pdf", _pdf(3))
+
+    data, number, pages = media_preview.render_pdf_page(document, page=-1, max_dimension=120, work_dir=work_dir)
+
+    assert (number, pages) == (3, 3)
+    assert data.startswith(b"\xff\xd8\xff")
+    # A 200x100 pt page fitted to 120 px (pdftoppm rounds the short edge up):
+    # the JPEG frame header holds the height, then the width.
+    frame = data.index(b"\xff\xc0")
+    height, width = int.from_bytes(data[frame + 5 : frame + 7]), int.from_bytes(data[frame + 7 : frame + 9])
+    assert width == 120
+    assert 60 <= height <= 61
+    assert list(work_dir.iterdir()) == []

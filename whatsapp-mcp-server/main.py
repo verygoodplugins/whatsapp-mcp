@@ -75,6 +75,14 @@ PreviewDimension = Annotated[
     ),
 ]
 
+PreviewPage = Annotated[
+    int,
+    Field(
+        strict=True,
+        description="For a PDF, the page to show: 1 is the first, -1 the last. Ignored for photos and videos.",
+    ),
+]
+
 
 @mcp.tool()
 def search_contacts(query: str) -> list[dict[str, Any]]:
@@ -489,23 +497,28 @@ def view_media(
     message_id: str,
     chat_jid: str,
     max_dimension: PreviewDimension = media_preview.DEFAULT_MAX_DIMENSION,
+    page: PreviewPage = 1,
 ) -> Any:
     """View the media of a WhatsApp message as an image.
 
     download_media only returns a local file path, which a client without
     filesystem access cannot open. This returns the picture itself instead.
     Videos return their first frame, which is enough to tell what was sent.
-    Both are downscaled so a single photo cannot flood the context. Voice notes
-    are not images — use transcribe_audio or read the transcript from the
-    message content with list_messages.
+    A PDF document returns one page, with how many pages it has: scanned
+    documents and signatures included; ask for max_dimension 1600 to read a
+    page's small print. All are downscaled so a single photo cannot flood the
+    context. Voice notes are not images — use transcribe_audio or read the
+    transcript from the message content with list_messages.
 
     Args:
         message_id: The ID of the message containing the media
         chat_jid: The JID of the chat containing the message
         max_dimension: Longest edge of the returned image in pixels (default 1024)
+        page: For a PDF, the page to show: 1 is the first (default), -1 the last
 
     Returns:
-        Image content on success, otherwise a dictionary explaining why not
+        Image content on success (for a PDF, after a line naming the page),
+        otherwise a dictionary explaining why not
     """
     try:
         media_preview.validate_max_dimension(max_dimension)
@@ -518,6 +531,11 @@ def view_media(
 
     with tempfile.TemporaryDirectory() as work_dir:
         try:
+            if media_preview.is_pdf(file_path):
+                data, number, pages = media_preview.render_pdf_page(
+                    file_path, page=page, max_dimension=max_dimension, work_dir=work_dir
+                )
+                return [f"Page {number} of {pages} of this PDF.", Image(data=data, format="jpeg")]
             data, image_format = media_preview.render_preview(file_path, max_dimension=max_dimension, work_dir=work_dir)
         except media_preview.PreviewError as exc:
             return {"success": False, "message": str(exc), "file_path": file_path}

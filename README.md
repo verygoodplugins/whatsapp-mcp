@@ -37,6 +37,7 @@ A Model Context Protocol (MCP) server for WhatsApp, enabling Claude to read and 
 - [uv](https://docs.astral.sh/uv/) package manager
 - Claude Desktop or Cursor
 - FFmpeg (optional, for voice message conversion)
+- poppler-utils (optional, for `view_media` to show a page of a PDF)
 
 **Intel macOS:** patched `cryptography` releases no longer provide Intel Mac
 wheels, so installation may compile this dependency from source. Install the
@@ -318,21 +319,28 @@ only helps a client that can read the filesystem — use `view_media` otherwise.
 
 View the media of a message as an image, for clients with no filesystem access
 (Claude Desktop, a claude.ai chat). Images are returned as image content;
-a video returns its first frame as a still. Both are downscaled first so one
-photo cannot flood the context. Audio is rejected with a pointer to its
-transcript.
+a video returns its first frame as a still. A PDF returns one page, after a
+line saying which page of how many it is; scans work too, since the page is
+shown rather than read as text. All are downscaled first so one photo cannot
+flood the context. Audio is rejected with a pointer to its transcript.
 
 Uses FFmpeg when available (already an optional dependency); without it, images
 below 4 MB are returned unchanged and anything else reports what is missing.
+A PDF needs poppler-utils (`pdfinfo` and `pdftoppm`); without them, `view_media`
+says so.
 
 **Parameters:**
 
 - `message_id` (required): ID of the message with media
 - `chat_jid` (required): JID of the chat containing the message
-- `max_dimension` (optional): longest edge in pixels, default `1024`
+- `max_dimension` (optional): longest edge in pixels, default `1024`; about
+  `1600` makes a PDF page's small print readable
+- `page` (optional): for a PDF, the page to show: `1` (the default) is the
+  first, `-1` the last. Ignored for photos and videos.
 
 `max_dimension` must be an integer from `1` to `2048`. Invalid values are
-rejected before the server downloads or renders any media.
+rejected before the server downloads or renders any media. A `page` the PDF
+doesn't have is answered with how many pages it has.
 
 #### `transcribe_audio`
 

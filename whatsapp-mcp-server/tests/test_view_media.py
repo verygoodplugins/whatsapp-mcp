@@ -71,3 +71,75 @@ async def test_view_media_mcp_rejects_coerced_dimensions_before_download(monkeyp
         )
 
     assert download_calls == 0
+
+
+def test_view_media_shows_a_pdf_page_and_says_which(tmp_path, monkeypatch):
+    source = tmp_path / "document_1.pdf"
+    source.write_bytes(b"%PDF-1.3\n")
+    monkeypatch.setattr(main, "whatsapp_download_media", lambda *_args: str(source))
+    calls = []
+
+    def fake_render(path, page, max_dimension, work_dir):
+        calls.append((path, page, max_dimension))
+        return b"jpeg-bytes", 7, 7
+
+    monkeypatch.setattr(media_preview, "render_pdf_page", fake_render)
+
+    caption, image = main.view_media("message-1", "chat@g.us", max_dimension=1600, page=-1)
+
+    assert calls == [(str(source), -1, 1600)]
+    assert caption == "Page 7 of 7 of this PDF."
+    assert base64.b64decode(image.to_image_content().data) == b"jpeg-bytes"
+    assert image.to_image_content().mimeType == "image/jpeg"
+
+
+def test_view_media_reports_a_page_the_pdf_does_not_have(tmp_path, monkeypatch):
+    source = tmp_path / "document_1.pdf"
+    source.write_bytes(b"%PDF-1.3\n")
+    monkeypatch.setattr(main, "whatsapp_download_media", lambda *_args: str(source))
+    monkeypatch.setattr(media_preview, "pdf_tools_available", lambda: True)
+    monkeypatch.setattr(media_preview, "pdf_page_count", lambda _path: 2)
+
+    result = main.view_media("message-1", "chat@g.us", page=5)
+
+    assert result == {
+        "success": False,
+        "message": "This PDF has 2 pages: ask for page 1 to 2, or -1 for the last",
+        "file_path": str(source),
+    }
+
+
+def test_view_media_ignores_page_for_a_photo(tmp_path, monkeypatch):
+    source = tmp_path / "photo.jpg"
+    source.write_bytes(b"\xff\xd8\xff\xe0jpeg")
+    monkeypatch.setattr(main, "whatsapp_download_media", lambda *_args: str(source))
+    monkeypatch.setattr(media_preview, "render_preview", lambda *_args, **_kwargs: (b"image-bytes", "jpeg"))
+
+    image = main.view_media("message-1", "chat@g.us", page=3)
+
+    assert base64.b64decode(image.to_image_content().data) == b"image-bytes"
+
+
+async def test_view_media_mcp_returns_the_page_line_then_the_image(tmp_path, monkeypatch):
+    source = tmp_path / "document_1.pdf"
+    source.write_bytes(b"%PDF-1.3\n")
+    monkeypatch.setattr(main, "whatsapp_download_media", lambda *_args: str(source))
+    monkeypatch.setattr(media_preview, "render_pdf_page", lambda *_args, **_kwargs: (b"jpeg-bytes", 1, 3))
+
+    result = await main.mcp.call_tool("view_media", {"message_id": "message-1", "chat_jid": "chat@g.us", "page": 1})
+    contents = result[0] if isinstance(result, tuple) else result
+
+    assert [content.type for content in contents] == ["text", "image"]
+    assert contents[0].text == "Page 1 of 3 of this PDF."
+    assert contents[1].mimeType == "image/jpeg"
+
+
+@pytest.mark.parametrize("page", ["2", 1.5, True])
+async def test_view_media_mcp_rejects_coerced_pages_before_download(monkeypatch, page):
+    def should_not_download(*_args):
+        raise AssertionError("invalid MCP input must not download media")
+
+    monkeypatch.setattr(main, "whatsapp_download_media", should_not_download)
+
+    with pytest.raises(ToolError, match="Input should be a valid integer"):
+        await main.mcp.call_tool("view_media", {"message_id": "message-1", "chat_jid": "chat@g.us", "page": page})
