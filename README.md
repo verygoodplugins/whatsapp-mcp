@@ -188,6 +188,11 @@ Get messages with filters, date ranges, and sorting.
 - `after_date` (optional): Messages after this date (YYYY-MM-DD)
 - `sort_by` (optional): "newest" or "oldest" (default "newest")
 
+A document's message carries `file_name`, the document's name as sent (such as
+`Lease agreement.pdf`), so documents can be told apart without downloading
+them. It is `null` for other media, whose file names the bridge generates.
+`get_message_context` and `get_last_interaction` return it too.
+
 **Natural Language Examples:**
 
 - "Show me the last 100 messages from today"

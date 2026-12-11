@@ -104,6 +104,44 @@ class TestMessageConversion:
 
         assert result["reaction_to_message_id"] is None
 
+    def test_msg_to_dict_document_exposes_its_file_name(self):
+        """A document's own file name is exposed, so a client can tell documents apart."""
+        msg = Message(
+            id="msg-doc",
+            timestamp=datetime(2024, 1, 15, 10, 30, 0),
+            sender="1234567890@s.whatsapp.net",
+            content="",
+            is_from_me=False,
+            chat_jid="1234567890@s.whatsapp.net",
+            media_type="document",
+            filename="Lease agreement.pdf",
+        )
+
+        result = msg_to_dict(msg, include_sender_name=False)
+
+        assert result["file_name"] == "Lease agreement.pdf"
+        assert result["reaction_to_message_id"] is None
+
+    def test_msg_to_dict_other_media_have_no_file_name(self):
+        """Generated names of other media and a reaction's target ID are not file names."""
+        for media_type, filename in (
+            ("image", "image_20240115_103000_msg.jpg"),
+            ("reaction", "3AABCDEF01234567"),
+            (None, None),
+        ):
+            msg = Message(
+                id="msg-other",
+                timestamp=datetime(2024, 1, 15, 10, 30, 0),
+                sender="1234567890@s.whatsapp.net",
+                content="",
+                is_from_me=False,
+                chat_jid="1234567890@s.whatsapp.net",
+                media_type=media_type,
+                filename=filename,
+            )
+
+            assert msg_to_dict(msg, include_sender_name=False)["file_name"] is None
+
     def test_msg_to_dict_quoted_message_id_present(self):
         """Quoted-reply messages expose quoted_message_id."""
         msg = Message(
