@@ -1385,6 +1385,26 @@ def mark_messages_read(
         return False, f"Unexpected error: {str(e)}"
 
 
+def mark_chat_read(chat_jid: str) -> tuple[bool, str]:
+    """Mark a whole chat read on the account's devices through the WhatsApp bridge."""
+    if not chat_jid or "@" not in chat_jid:
+        return False, "A chat JID (for example 123456789@s.whatsapp.net or ...@g.us) must be provided"
+    try:
+        response = requests.post(
+            f"{WHATSAPP_API_BASE_URL}/mark-chat-read",
+            json={"chat_jid": chat_jid},
+            headers=_bridge_headers(),
+        )
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text.strip()}"
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+
+
 def download_media(message_id: str, chat_jid: str) -> str | None:
     """Download media from a message and return the local file path.
 
