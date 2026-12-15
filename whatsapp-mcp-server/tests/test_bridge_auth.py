@@ -83,6 +83,7 @@ def test_send_message_without_token_surfaces_bridge_401(monkeypatch, tmp_path):
         ("download_media", ("msg-id", "12025551234@s.whatsapp.net"), "/download"),
         ("send_reaction", ("12025551234@s.whatsapp.net", "3AABCDEF01234567", "👍"), "/react"),
         ("mark_messages_read", (["3AABCDEF01234567"], "12025551234@s.whatsapp.net"), "/mark-read"),
+        ("mark_chat_read", ("12025551234@s.whatsapp.net",), "/mark-chat-read"),
     ],
 )
 def test_bridge_post_helpers_include_auth_headers(monkeypatch, tmp_path, func_name, args, expected_suffix):
@@ -197,6 +198,37 @@ def test_mark_messages_read_posts_correct_payload(monkeypatch):
             "headers": {"Authorization": "Bearer test-token"},
         }
     ]
+
+
+def test_mark_chat_read_posts_correct_payload(monkeypatch):
+    calls = []
+    monkeypatch.setenv("WHATSAPP_BRIDGE_TOKEN", "test-token")
+
+    def fake_post(url, json, headers=None):
+        calls.append({"url": url, "json": json, "headers": headers})
+        return DummyResponse(payload={"success": True, "message": "Chat marked as read"})
+
+    monkeypatch.setattr(whatsapp.requests, "post", fake_post)
+
+    success, message = whatsapp.mark_chat_read("120363012345678901@g.us")
+
+    assert success is True
+    assert message == "Chat marked as read"
+    assert calls == [
+        {
+            "url": f"{whatsapp.WHATSAPP_API_BASE_URL}/mark-chat-read",
+            "json": {"chat_jid": "120363012345678901@g.us"},
+            "headers": {"Authorization": "Bearer test-token"},
+        }
+    ]
+
+
+@pytest.mark.parametrize("chat_jid", ["", "12025551234"])
+def test_mark_chat_read_validates_input(chat_jid):
+    success, message = whatsapp.mark_chat_read(chat_jid)
+
+    assert success is False
+    assert "chat JID" in message
 
 
 @pytest.mark.parametrize(
