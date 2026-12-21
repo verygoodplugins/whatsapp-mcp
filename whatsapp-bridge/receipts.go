@@ -162,6 +162,10 @@ func handleReceipt(client *whatsmeow.Client, messageStore *MessageStore, v *even
 	if v.IsFromMe || isOwnIdentity(client, v.Sender) {
 		return
 	}
+	// Status and broadcast lists have no per-chat recipient to attribute.
+	if v.Chat.Server == types.BroadcastServer {
+		return
+	}
 
 	var recipient, fold types.JID
 	if v.Chat.Server == types.GroupServer {
@@ -190,11 +194,19 @@ type groupMemberEntry struct {
 	at      time.Time
 }
 
+// groupMemberFetch is one lookup in flight; waiters share its result.
+type groupMemberFetch struct {
+	done    chan struct{}
+	members []types.JID
+	err     error
+}
+
 // groupMemberCache keeps group member lists for a few minutes so a burst of
 // sends costs one lookup.
 type groupMemberCache struct {
 	mu      sync.Mutex
 	entries map[types.JID]groupMemberEntry
+	flying  map[types.JID]*groupMemberFetch
 	fetch   func(ctx context.Context, client *whatsmeow.Client, group types.JID) ([]types.JID, error)
 	now     func() time.Time
 }
@@ -202,6 +214,7 @@ type groupMemberCache struct {
 func newGroupMemberCache() *groupMemberCache {
 	return &groupMemberCache{
 		entries: map[types.JID]groupMemberEntry{},
+		flying:  map[types.JID]*groupMemberFetch{},
 		now:     time.Now,
 		fetch: func(ctx context.Context, client *whatsmeow.Client, group types.JID) ([]types.JID, error) {
 			info, err := client.GetGroupInfo(ctx, group)
@@ -219,21 +232,33 @@ func newGroupMemberCache() *groupMemberCache {
 
 func (c *groupMemberCache) Members(client *whatsmeow.Client, group types.JID) ([]types.JID, error) {
 	c.mu.Lock()
-	e, ok := c.entries[group]
-	c.mu.Unlock()
-	if ok && c.now().Sub(e.at) < groupMemberCacheTTL {
+	if e, ok := c.entries[group]; ok && c.now().Sub(e.at) < groupMemberCacheTTL {
+		c.mu.Unlock()
 		return e.members, nil
 	}
+	if f, ok := c.flying[group]; ok {
+		c.mu.Unlock()
+		<-f.done
+		return f.members, f.err
+	}
+	f := &groupMemberFetch{done: make(chan struct{})}
+	c.flying[group] = f
+	c.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), groupInfoTimeout)
 	defer cancel()
-	members, err := c.fetch(ctx, client, group)
-	if err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	c.entries[group] = groupMemberEntry{members: members, at: c.now()}
-	c.mu.Unlock()
-	return members, nil
+	// Settle in a defer so a panicking fetch cannot leave waiters hanging.
+	defer func() {
+		c.mu.Lock()
+		delete(c.flying, group)
+		if f.err == nil && f.members != nil {
+			c.entries[group] = groupMemberEntry{members: f.members, at: c.now()}
+		}
+		c.mu.Unlock()
+		close(f.done)
+	}()
+	f.members, f.err = c.fetch(ctx, client, group)
+	return f.members, f.err
 }
 
 func (c *groupMemberCache) Invalidate(group types.JID) {

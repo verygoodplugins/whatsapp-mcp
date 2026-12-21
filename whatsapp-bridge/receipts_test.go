@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,7 +53,7 @@ func receiptRows(t *testing.T, ms *MessageStore, msgID string) map[string]receip
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string]receiptRow{}
 	for rows.Next() {
 		var r receiptRow
@@ -305,5 +307,54 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReceiptIgnoresBroadcastAndStatusChats(t *testing.T) {
+	ms := newTestMessageStore(t)
+	client := receiptClient(t, &mockLIDStore{})
+	for _, chat := range []string{"status@broadcast", "12345@broadcast"} {
+		handleReceipt(client, ms, &events.Receipt{
+			MessageSource: types.MessageSource{Chat: mustJID(t, chat), Sender: mustJID(t, peerPN)},
+			MessageIDs:    []types.MessageID{"bc-" + chat},
+			Timestamp:     at(t, receiptT0),
+			Type:          types.ReceiptTypeRead,
+		}, testLogger())
+		if n := len(receiptRows(t, ms, "bc-"+chat)); n != 0 {
+			t.Errorf("%s: broadcast receipt recorded %d rows", chat, n)
+		}
+	}
+}
+
+func TestGroupMemberCacheSharesOneInFlightFetch(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	cache := newGroupMemberCache()
+	cache.fetch = func(context.Context, *whatsmeow.Client, types.JID) ([]types.JID, error) {
+		calls.Add(1)
+		<-release
+		return []types.JID{mustJID(t, peerPN)}, nil
+	}
+	g := mustJID(t, groupJID)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := cache.Members(nil, g)
+			if err != nil || len(m) != 1 {
+				t.Errorf("members=%v err=%v", m, err)
+			}
+		}()
+	}
+	// Let the callers pile up behind the first fetch.
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("concurrent lookups fetched %d times, want 1", n)
 	}
 }
