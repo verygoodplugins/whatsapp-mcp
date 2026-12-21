@@ -248,3 +248,84 @@ def test_send_from_an_older_bridge_returns_null_message_id(monkeypatch):
     monkeypatch.setattr(whatsapp.requests, "post", lambda *a, **k: Resp())
 
     assert main.send_message(DM, "hi") == {"success": True, "message": "ok", "message_id": None}
+
+
+@pytest.fixture
+def whatsmeow_connects(tmp_path, monkeypatch):
+    """A lid map with 20 people; returns the list of connections opened to it."""
+    path = tmp_path / "whatsapp.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE whatsmeow_lid_map (lid TEXT PRIMARY KEY, pn TEXT)")
+    conn.executemany(
+        "INSERT INTO whatsmeow_lid_map VALUES (?, ?)",
+        [(f"9990001{n:04d}", f"1555002{n:04d}") for n in range(20)],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(path))
+    opened = []
+    real_connect = sqlite3.connect
+
+    def counting_connect(target, *args, **kwargs):
+        if str(target) == str(path):
+            opened.append(target)
+        return real_connect(target, *args, **kwargs)
+
+    monkeypatch.setattr(whatsapp.sqlite3, "connect", counting_connect)
+    return opened
+
+
+def test_status_of_many_lid_recipients_opens_whatsapp_db_once(db, whatsmeow_connects, monkeypatch):
+    monkeypatch.setattr(whatsapp, "get_sender_name", lambda jid: jid)
+    for n in range(20):
+        _receipt(db, "grp-out", f"9990001{n:04d}@lid", T1, chat=GROUP)
+
+    result = whatsapp.get_message_status("grp-out", GROUP)
+
+    assert result["recipients"] == 20
+    assert len(whatsmeow_connects) == 1
+
+
+def test_listing_many_lid_recipients_opens_whatsapp_db_once(db, whatsmeow_connects):
+    conn = sqlite3.connect(db)
+    for k in range(3):
+        conn.execute(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) "
+            "VALUES (?, ?, 'me', 'hi', '2024-01-15 10:30:00+00:00', 1)",
+            (f"grp-extra-{k}", GROUP),
+        )
+    conn.commit()
+    conn.close()
+    for mid in ("grp-out", "grp-extra-0", "grp-extra-1", "grp-extra-2"):
+        for n in range(20):
+            _receipt(db, mid, f"9990001{n:04d}@lid", T1, chat=GROUP)
+    items = [
+        {"id": mid, "chat_jid": GROUP, "is_from_me": True}
+        for mid in ("grp-out", "grp-extra-0", "grp-extra-1", "grp-extra-2")
+    ]
+
+    whatsapp.add_message_statuses(items)
+
+    assert all(i["status"] == "delivered" for i in items)
+    assert len(whatsmeow_connects) == 1
+
+
+def test_big_group_resolves_at_most_100_names(db, monkeypatch):
+    for n in range(105):
+        _receipt(db, "grp-out", f"1555001{n:04d}@s.whatsapp.net", T1, chat=GROUP)
+    lookups = []
+    monkeypatch.setattr(whatsapp, "get_sender_name", lambda jid: lookups.append(jid) or jid)
+
+    result = whatsapp.get_message_status("grp-out", GROUP)
+
+    assert len(lookups) <= 100
+    assert result["per_recipient_truncated"] is True
+
+
+def test_small_group_is_not_truncated(db):
+    for n in range(3):
+        _receipt(db, "grp-out", _member(n), T1, chat=GROUP)
+
+    result = whatsapp.get_message_status("grp-out", GROUP)
+
+    assert result["per_recipient_truncated"] is False
