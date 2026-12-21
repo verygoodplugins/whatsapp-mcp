@@ -112,14 +112,9 @@ func historyAnchorInfo(chat types.JID, msgID string, fromMe bool, ts time.Time) 
 	}
 }
 
-// oldestStoredMessage returns the anchor fields for the oldest message the
-// bridge currently holds for a chat. It returns sql.ErrNoRows when the chat has
-// no stored messages to anchor on.
-func oldestStoredMessage(store *MessageStore, chatJID string) (id string, fromMe bool, ts time.Time, err error) {
-	return edgeStoredMessage(store, chatJID, "ASC")
-}
-
-// edgeStoredMessage returns the oldest (order "ASC") or newest ("DESC") stored message.
+// edgeStoredMessage returns the anchor fields for the oldest (order "ASC") or
+// newest ("DESC") message the bridge currently holds for a chat. It returns
+// sql.ErrNoRows when the chat has no stored messages to anchor on.
 func edgeStoredMessage(store *MessageStore, chatJID, order string) (id string, fromMe bool, ts time.Time, err error) {
 	if order != "ASC" && order != "DESC" {
 		return "", false, time.Time{}, fmt.Errorf("invalid order %q", order)
