@@ -194,6 +194,64 @@ Get messages with filters, date ranges, and sorting.
 - "Get messages from the family group chat"
 - "Find messages from last week"
 
+Your own messages include a `status` (see `get_message_status`). On group
+messages whose member list was not recorded, `"status_incomplete": true` is set.
+
+#### `get_message_status`
+
+Check whether a message you sent was delivered, read or played.
+
+**Parameters:**
+
+- `message_id` (required): ID of the message
+- `chat_jid` (required): JID of the chat
+
+`status` is one of `sent`, `delivered`, `read`, `played`. A message that is not
+yours returns `from_me: false` and `status: null`; an unknown ID is an error.
+
+```json
+{
+  "message_id": "3EB0A1B2C3D4E5F6",
+  "chat_jid": "15550000001@s.whatsapp.net",
+  "from_me": true,
+  "is_group": false,
+  "status": "read",
+  "delivered_at": "2026-01-05T09:00:03Z",
+  "read_at": "2026-01-05T09:02:10Z",
+  "played_at": null
+}
+```
+
+In a group, `status` is the stage every recipient has reached: with 5
+recipients, 5 delivered and 2 read, it is `delivered`. The result adds counts
+and a `per_recipient` list (at most 100; `per_recipient_truncated` marks a cut):
+
+```json
+{
+  "message_id": "3EB0A1B2C3D4E5F7",
+  "chat_jid": "120363000000000000@g.us",
+  "from_me": true,
+  "is_group": true,
+  "status": "delivered",
+  "recipients": 5,
+  "delivered": 5,
+  "read": 2,
+  "played": 0,
+  "recipients_complete": true,
+  "per_recipient": [
+    { "jid": "15550000001@s.whatsapp.net", "name": "Alice", "status": "read", "at": "2026-01-05T09:02:10Z" }
+  ],
+  "per_recipient_truncated": false
+}
+```
+
+Limits:
+
+- Tracking starts when the bridge is updated; older messages are not backfilled.
+- Recipients who disabled read receipts stay `delivered`.
+- The group member list is recorded when the bridge sees the send live; otherwise counts may be incomplete (`recipients_complete: false`).
+- Receipts arrive only while the bridge is connected.
+
 #### `send_message`
 
 Send a text message to a contact or group, optionally as a quoted reply.
@@ -206,6 +264,8 @@ Send a text message to a contact or group, optionally as a quoted reply.
 - `quoted_sender_jid` (optional): Full JID of the author of the quoted message. Required for group replies so WhatsApp renders the correct attribution header.
 - `quoted_content` (optional): Text content of the quoted message, used for the reply preview. Only plain text is supported.
 - `mentions` (optional): List of users to @-mention, as phone numbers with country code (e.g. `["12025551234"]`) or JIDs. For each entry the message text must contain a matching `@<number>` token (e.g. `"thanks @12025551234!"`), which recipients' devices render as a highlighted, tappable mention that also notifies the user. Only meaningful in group chats.
+
+Returns the sent message's `message_id` (`null` if the send failed).
 
 Inbound quoted replies are stored automatically. The `quoted_message_id` field in each message returned by `list_messages` indicates which message it is replying to (or `null` for non-replies).
 
@@ -285,6 +345,8 @@ attachments sent by older bridge versions or prevent WhatsApp media expiry.
 - `file_path` (required): Path to the file
 - `caption` (optional): Caption for the media
 
+Returns `message_id` (`null` if the send failed).
+
 The bridge only reads files inside configured media roots. By default this is
 `~/.local/share/whatsapp-mcp/outbox`; set `WHATSAPP_MEDIA_ROOTS` to allow
 additional absolute directories.
@@ -302,7 +364,7 @@ Send a voice message (automatically converts to Opus .ogg format).
 - `file_path` (required): Path to audio file
 
 Converted audio is sent through the same media-path confinement as
-`send_file`.
+`send_file`. Returns `message_id` (`null` if the send failed).
 
 #### `download_media`
 
@@ -471,6 +533,8 @@ Get messages around a specific message for context.
 - `chat_jid` (required): JID of the chat
 - `before` (optional): Number of messages before (default 5)
 - `after` (optional): Number of messages after (default 5)
+
+Your own messages include `status`, as in `list_messages`.
 
 ## Configuration
 
