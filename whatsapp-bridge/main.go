@@ -2192,7 +2192,8 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		quotedMessageId,
 	)
 	stored := err == nil
-	if stored && msg.Info.IsFromMe && msg.Info.Chat.Server == types.GroupServer {
+	if stored && msg.Info.IsFromMe && msg.Info.Chat.Server == types.GroupServer &&
+		shouldSnapshotOwnGroupMessage(msg.Info.Timestamp, time.Now()) {
 		snapshotGroupSend(client, messageStore, msg.Info.ID, msg.Info.Chat, logger)
 	}
 	if !stored {

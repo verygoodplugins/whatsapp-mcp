@@ -169,13 +169,15 @@ func handleReceipt(client *whatsmeow.Client, messageStore *MessageStore, v *even
 	}
 
 	var recipient, fold types.JID
+	chat := v.Chat
 	if v.Chat.Server == types.GroupServer {
 		recipient = resolveUserJID(client, v.Sender, v.SenderAlt).ToNonAD()
 		if sender := v.Sender.ToNonAD(); sender.Server == types.HiddenUserServer {
 			fold = sender
 		}
 	} else {
-		recipient = resolveLIDChat(client, v.Chat, v.SenderAlt, v.RecipientAlt, v.IsFromMe).ToNonAD()
+		chat = resolveLIDChat(client, v.Chat, v.SenderAlt, v.RecipientAlt, v.IsFromMe)
+		recipient = chat.ToNonAD()
 		if v.Chat.Server == types.HiddenUserServer {
 			fold = v.Chat.ToNonAD()
 		}
@@ -184,7 +186,7 @@ func handleReceipt(client *whatsmeow.Client, messageStore *MessageStore, v *even
 		return
 	}
 	for _, id := range v.MessageIDs {
-		if err := messageStore.UpsertReceipt(string(id), v.Chat.String(), recipient.String(), fold.String(), v.Type, v.Timestamp); err != nil {
+		if err := messageStore.UpsertReceipt(string(id), chat.String(), recipient.String(), fold.String(), v.Type, v.Timestamp); err != nil {
 			logger.Warnf("Failed to store receipt for %s: %v", id, err)
 		}
 	}
@@ -316,4 +318,14 @@ func snapshotGroupSend(client *whatsmeow.Client, store *MessageStore, messageID 
 		}()
 		recordGroupSnapshot(client, store, cache, messageID, chat, logger)
 	}()
+}
+
+// ownGroupSnapshotWindow bounds how old a live own group message may be and
+// still get a snapshot: the member list is read now, so for a message sent
+// long ago (a phone send replayed after the bridge was offline) it could be
+// wrong, and no snapshot is better than a wrong complete one.
+const ownGroupSnapshotWindow = 2 * time.Minute
+
+func shouldSnapshotOwnGroupMessage(msgTime, now time.Time) bool {
+	return now.Sub(msgTime) <= ownGroupSnapshotWindow
 }

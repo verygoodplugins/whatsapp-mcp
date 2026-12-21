@@ -396,3 +396,51 @@ func TestGroupMemberCachePanickingFetchGivesWaitersAnError(t *testing.T) {
 		t.Fatalf("waiter got members=%v err=nil after a panicking fetch, want an error", r.members)
 	}
 }
+
+func TestSnapshotOnlyForRecentOwnGroupMessages(t *testing.T) {
+	now := at(t, receiptT0)
+	cases := map[string]struct {
+		msgTime time.Time
+		want    bool
+	}{
+		"recent":      {now.Add(-10 * time.Second), true},
+		"old":         {now.Add(-3 * time.Minute), false},
+		"future skew": {now.Add(30 * time.Second), true},
+	}
+	for name, c := range cases {
+		if got := shouldSnapshotOwnGroupMessage(c.msgTime, now); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestReceiptDMStoresResolvedChatNotLID(t *testing.T) {
+	ms := newTestMessageStore(t)
+	client := receiptClient(t, &mockLIDStore{})
+	handleReceipt(client, ms, &events.Receipt{
+		MessageSource: types.MessageSource{Chat: mustJID(t, peerLID), Sender: mustJID(t, peerLID), SenderAlt: mustJID(t, peerPN)},
+		MessageIDs:    []types.MessageID{"d2"},
+		Timestamp:     at(t, receiptT0),
+		Type:          types.ReceiptTypeRead,
+	}, testLogger())
+	if r := receiptRows(t, ms, "d2")[peerPN]; r.chat != peerPN {
+		t.Fatalf("chat_jid = %q, want %q", r.chat, peerPN)
+	}
+}
+
+func TestReceiptGroupMembersGetSeparateRows(t *testing.T) {
+	ms := newTestMessageStore(t)
+	client := receiptClient(t, &mockLIDStore{})
+	for _, who := range []string{peerPN, otherPN} {
+		handleReceipt(client, ms, &events.Receipt{
+			MessageSource: types.MessageSource{Chat: mustJID(t, groupJID), Sender: mustJID(t, who)},
+			MessageIDs:    []types.MessageID{"g2"},
+			Timestamp:     at(t, receiptT0),
+			Type:          types.ReceiptTypeRead,
+		}, testLogger())
+	}
+	rows := receiptRows(t, ms, "g2")
+	if len(rows) != 2 || !rows[peerPN].read.Valid || !rows[otherPN].read.Valid {
+		t.Fatalf("want two read rows, got %v", rows)
+	}
+}
