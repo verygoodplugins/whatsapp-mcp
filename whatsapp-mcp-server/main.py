@@ -342,9 +342,11 @@ def get_message_context(message_id: str, before: int = 5, after: int = 5) -> dic
 def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
     """Check whether a message we sent was delivered, read or played.
 
-    Status is "sent", "delivered", "read" or "played". Direct chats return the
+    Status is "sent", "delivered", "read", "played" or "unknown". Direct chats return the
     status with delivered_at, read_at and played_at times. Groups return the
-    lowest status across recipients, counts (recipients, delivered, read,
+    lowest status across recipients, or "unknown" when receipts exist but the
+    group member list was not recorded (recipients_complete is false), since
+    the silent members cannot be counted. Groups also return counts (recipients, delivered, read,
     played) and a per_recipient list (capped at 100).
 
     Limits: receipts are only recorded from the time the bridge was updated to

@@ -195,7 +195,8 @@ Get messages with filters, date ranges, and sorting.
 - "Find messages from last week"
 
 Your own messages include a `status` (see `get_message_status`). On group
-messages whose member list was not recorded, `"status_incomplete": true` is set.
+messages whose member list was not recorded, `"status_incomplete": true` is set
+and, once any receipt has arrived, `status` is `"unknown"`.
 
 #### `get_message_status`
 
@@ -206,7 +207,9 @@ Check whether a message you sent was delivered, read or played.
 - `message_id` (required): ID of the message
 - `chat_jid` (required): JID of the chat
 
-`status` is one of `sent`, `delivered`, `read`, `played`. A message that is not
+`status` is one of `sent`, `delivered`, `read`, `played`. A group message whose
+member list was not recorded reports `unknown` once any receipt has arrived,
+because members who have not answered cannot be counted. A message that is not
 yours returns `from_me: false` and `status: null`; an unknown ID is an error.
 
 ```json

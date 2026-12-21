@@ -297,6 +297,7 @@ def test_listing_many_lid_recipients_opens_whatsapp_db_once(db, whatsmeow_connec
     conn.commit()
     conn.close()
     for mid in ("grp-out", "grp-extra-0", "grp-extra-1", "grp-extra-2"):
+        _snapshot(db, mid)
         for n in range(20):
             _receipt(db, mid, f"9990001{n:04d}@lid", T1, chat=GROUP)
     items = [
@@ -329,3 +330,21 @@ def test_small_group_is_not_truncated(db):
     result = whatsapp.get_message_status("grp-out", GROUP)
 
     assert result["per_recipient_truncated"] is False
+
+
+def test_group_without_snapshot_with_one_read_receipt_is_unknown(db):
+    _receipt(db, "grp-out", _member(0), T1, T2, chat=GROUP)
+
+    result = whatsapp.get_message_status("grp-out", GROUP)
+
+    assert result["status"] == "unknown"
+    assert (result["recipients"], result["read"], result["recipients_complete"]) == (1, 1, False)
+
+
+def test_listing_group_without_snapshot_with_a_receipt_is_unknown(db):
+    _receipt(db, "grp-out", _member(0), T1, T2, chat=GROUP)
+
+    messages = whatsapp.list_messages(chat_jid=GROUP, include_context=False)
+
+    assert messages[0]["status"] == "unknown"
+    assert messages[0]["status_incomplete"] is True

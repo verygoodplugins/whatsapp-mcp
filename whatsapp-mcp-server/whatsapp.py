@@ -913,7 +913,7 @@ def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
         )
     entries.sort(key=lambda e: (_STAGES.index(e["status"]), e["name"] is None, (e["name"] or e["jid"]).lower()))
 
-    result["status"] = _overall_status(merged, True)
+    result["status"] = _overall_status(merged, True) if has_snapshot or not merged else "unknown"
     result["recipients"] = len(merged)
     result["delivered"] = sum(1 for s in stages.values() if s >= 1)
     result["read"] = sum(1 for s in stages.values() if s >= 2)
@@ -970,7 +970,9 @@ def add_message_statuses(items: list[dict[str, Any]]) -> None:
                 for times in merged.values():
                     folded = [_earliest(a, b) for a, b in zip(folded, times)]
                 merged = {"dm": folded}
-            statuses.append((m, _overall_status(merged, is_group), is_group and m["id"] not in snapshotted))
+            incomplete = is_group and m["id"] not in snapshotted
+            status = "unknown" if incomplete and merged else _overall_status(merged, is_group)
+            statuses.append((m, status, incomplete))
     except (sqlite3.Error, FileNotFoundError, ValueError) as e:
         print(f"Could not load message statuses: {e}")
         return
