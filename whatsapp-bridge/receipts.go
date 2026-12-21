@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -248,7 +249,11 @@ func (c *groupMemberCache) Members(client *whatsmeow.Client, group types.JID) ([
 	ctx, cancel := context.WithTimeout(context.Background(), groupInfoTimeout)
 	defer cancel()
 	// Settle in a defer so a panicking fetch cannot leave waiters hanging.
+	completed := false
 	defer func() {
+		if !completed {
+			f.err = errors.New("group member fetch did not complete")
+		}
 		c.mu.Lock()
 		delete(c.flying, group)
 		if f.err == nil && f.members != nil {
@@ -258,6 +263,7 @@ func (c *groupMemberCache) Members(client *whatsmeow.Client, group types.JID) ([
 		close(f.done)
 	}()
 	f.members, f.err = c.fetch(ctx, client, group)
+	completed = true
 	return f.members, f.err
 }
 

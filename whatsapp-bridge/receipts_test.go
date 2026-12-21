@@ -358,3 +358,41 @@ func TestGroupMemberCacheSharesOneInFlightFetch(t *testing.T) {
 		t.Fatalf("concurrent lookups fetched %d times, want 1", n)
 	}
 }
+
+func TestGroupMemberCachePanickingFetchGivesWaitersAnError(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	cache := newGroupMemberCache()
+	cache.fetch = func(context.Context, *whatsmeow.Client, types.JID) ([]types.JID, error) {
+		calls.Add(1)
+		<-release
+		panic("boom")
+	}
+	g := mustJID(t, groupJID)
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = cache.Members(nil, g)
+	}()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	type result struct {
+		members []types.JID
+		err     error
+	}
+	got := make(chan result, 1)
+	go func() {
+		m, err := cache.Members(nil, g)
+		got <- result{m, err}
+	}()
+	// Let the waiter queue behind the in-flight fetch.
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	if r := <-panicked; r == nil {
+		t.Fatal("the fetching caller should still see the panic")
+	}
+	if r := <-got; r.err == nil {
+		t.Fatalf("waiter got members=%v err=nil after a panicking fetch, want an error", r.members)
+	}
+}
