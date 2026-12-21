@@ -445,8 +445,7 @@ def mark_messages_read(
         timestamp: Optional RFC 3339 read timestamp; defaults to the current time
 
     Returns:
-        A dictionary with success, a status message and message_id (null on failure
-        or an older bridge); pass message_id to get_message_status to track delivery
+        A dictionary containing success status and a status message
     """
     success, status_message = whatsapp_mark_messages_read(message_ids, chat_jid, sender_jid, timestamp)
     return {"success": success, "message": status_message}
@@ -487,7 +486,8 @@ def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
         media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)
 
     Returns:
-        A dictionary containing success status and a status message
+        A dictionary with success, a status message and message_id (null on failure
+        or an older bridge); pass message_id to get_message_status to track delivery
     """
     success, status_message, message_id = whatsapp_audio_voice_message(recipient, media_path)
     return {"success": success, "message": status_message, "message_id": message_id}

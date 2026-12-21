@@ -775,16 +775,44 @@ def _parse_receipt_time(value: Any) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def _merge_receipt_rows(rows: list[tuple[Any, ...]]) -> dict[str, list[datetime | None]]:
+def _resolve_lids_to_phones(jids: Any) -> dict[str, str]:
+    """Map each @lid JID in `jids` to its phone number with one whatsapp.db connection."""
+    lids = sorted({j.split("@")[0] for j in jids if j.endswith("@lid")})
+    if not lids or not os.path.exists(WHATSMEOW_DB_PATH):
+        return {}
+    phones: dict[str, str] = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(WHATSMEOW_DB_PATH)
+        for i in range(0, len(lids), _BATCH):
+            chunk = lids[i : i + _BATCH]
+            marks = ",".join("?" * len(chunk))
+            for lid, pn in conn.execute(f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks})", chunk):
+                if pn:
+                    phones.setdefault(lid, pn)
+    except sqlite3.Error:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+    return phones
+
+
+def _merge_receipt_rows(
+    rows: list[tuple[Any, ...]], phones: dict[str, str] | None = None
+) -> dict[str, list[datetime | None]]:
     """Fold (recipient_jid, delivered, read, played) rows into one entry per person.
 
     The same person can be recorded under their phone JID and their @lid; the
-    earliest non-null time per stage wins.
+    earliest non-null time per stage wins. `phones` maps LIDs to phone numbers
+    (see _resolve_lids_to_phones); resolved from the rows when omitted.
     """
+    if phones is None:
+        phones = _resolve_lids_to_phones(r[0] for r in rows)
     merged: dict[str, list[datetime | None]] = {}
     for jid, *times in rows:
         if jid.endswith("@lid"):
-            phone = _resolve_lid_to_phone(jid)
+            phone = phones.get(jid.split("@")[0])
             if phone:
                 jid = f"{phone}@s.whatsapp.net"
         parsed = [_parse_receipt_time(t) for t in times]
@@ -870,10 +898,11 @@ def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
         return result
 
     stages = {jid: _stage_of(times) for jid, times in merged.items()}
+    kept = sorted(merged, key=lambda j: (stages[j], j.lower()))[:_MAX_PER_RECIPIENT]
     entries = []
-    for jid, times in merged.items():
+    for jid in kept:
         name = get_sender_name(jid)
-        latest = max((t for t in times if t is not None), default=None)
+        latest = max((t for t in merged[jid] if t is not None), default=None)
         entries.append(
             {
                 "jid": jid,
@@ -890,9 +919,8 @@ def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
     result["read"] = sum(1 for s in stages.values() if s >= 2)
     result["played"] = sum(1 for s in stages.values() if s >= 3)
     result["recipients_complete"] = has_snapshot
-    result["per_recipient"] = entries[:_MAX_PER_RECIPIENT]
-    if len(entries) > _MAX_PER_RECIPIENT:
-        result["per_recipient_truncated"] = True
+    result["per_recipient"] = entries
+    result["per_recipient_truncated"] = len(merged) > _MAX_PER_RECIPIENT
     return result
 
 
@@ -932,10 +960,11 @@ def add_message_statuses(items: list[dict[str, Any]]) -> None:
         finally:
             conn.close()
 
+        phones = _resolve_lids_to_phones(r[0] for rows in rows_by_id.values() for r in rows)
         statuses = []
         for m in own:
             is_group = m["chat_jid"].endswith("@g.us")
-            merged = _merge_receipt_rows(rows_by_id.get(m["id"], []))
+            merged = _merge_receipt_rows(rows_by_id.get(m["id"], []), phones)
             if not is_group and merged:
                 folded: list[datetime | None] = [None, None, None]
                 for times in merged.values():
