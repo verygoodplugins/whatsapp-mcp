@@ -845,6 +845,7 @@ handler and land in `messages.db` — typically within a few seconds.
 | --------- | -------- | ------------------------------------------------------ |
 | `chat_jid` | yes | Chat to backfill (`...@s.whatsapp.net` or `...@g.us`) |
 | `count` | no | Messages to request; default `50`, capped at `500` |
+| `from_newest` | no | Anchor on the **newest** stored message instead, so already-stored messages are re-delivered (e.g. to backfill attachments an older bridge version didn't capture) |
 
 Caveats:
 

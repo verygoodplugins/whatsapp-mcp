@@ -34,6 +34,10 @@ import (
 type HistoryRequest struct {
 	ChatJID string `json:"chat_jid"`
 	Count   int    `json:"count,omitempty"`
+	// FromNewest anchors on the newest stored message instead of the oldest,
+	// so messages already stored are re-delivered (e.g. to backfill media
+	// metadata a previous bridge version didn't capture).
+	FromNewest bool `json:"from_newest,omitempty"`
 }
 
 const (
@@ -112,12 +116,20 @@ func historyAnchorInfo(chat types.JID, msgID string, fromMe bool, ts time.Time) 
 // bridge currently holds for a chat. It returns sql.ErrNoRows when the chat has
 // no stored messages to anchor on.
 func oldestStoredMessage(store *MessageStore, chatJID string) (id string, fromMe bool, ts time.Time, err error) {
+	return edgeStoredMessage(store, chatJID, "ASC")
+}
+
+// edgeStoredMessage returns the oldest (order "ASC") or newest ("DESC") stored message.
+func edgeStoredMessage(store *MessageStore, chatJID, order string) (id string, fromMe bool, ts time.Time, err error) {
+	if order != "ASC" && order != "DESC" {
+		return "", false, time.Time{}, fmt.Errorf("invalid order %q", order)
+	}
 	var rawTS any
 	err = store.db.QueryRow(
 		`SELECT id, is_from_me, timestamp
 		   FROM messages
 		  WHERE chat_jid = ?
-		  ORDER BY timestamp ASC
+		  ORDER BY timestamp `+order+`
 		  LIMIT 1`,
 		chatJID,
 	).Scan(&id, &fromMe, &rawTS)
@@ -170,7 +182,11 @@ func registerHistoryEndpoint(mux *http.ServeMux, auth func(http.HandlerFunc) htt
 			return
 		}
 
-		id, fromMe, ts, err := oldestStoredMessage(messageStore, req.ChatJID)
+		order := "ASC"
+		if req.FromNewest {
+			order = "DESC"
+		}
+		id, fromMe, ts, err := edgeStoredMessage(messageStore, req.ChatJID, order)
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErr(http.StatusNotFound,
 				"No stored message for this chat to anchor the request; send or receive one message first")
