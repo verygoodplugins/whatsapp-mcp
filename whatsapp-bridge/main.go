@@ -233,6 +233,23 @@ func NewMessageStore() (*MessageStore, error) {
 			PRIMARY KEY (call_id, chat_jid)
 		);
 
+		CREATE TABLE IF NOT EXISTS message_receipts (
+			message_id TEXT NOT NULL,
+			chat_jid TEXT NOT NULL,
+			recipient_jid TEXT NOT NULL,
+			delivered_at TIMESTAMP,
+			read_at TIMESTAMP,
+			played_at TIMESTAMP,
+			PRIMARY KEY (message_id, recipient_jid)
+		);
+
+		CREATE TABLE IF NOT EXISTS message_recipient_snapshots (
+			message_id TEXT PRIMARY KEY,
+			chat_jid TEXT NOT NULL,
+			recorded_at TIMESTAMP NOT NULL,
+			member_count INTEGER NOT NULL
+		);
+
 		CREATE INDEX IF NOT EXISTS idx_calls_chat ON calls(chat_jid);
 		CREATE INDEX IF NOT EXISTS idx_calls_timestamp ON calls(timestamp);
 		CREATE INDEX IF NOT EXISTS idx_messages_chat_jid ON messages(chat_jid);
@@ -1245,8 +1262,9 @@ func extractVCardPhones(vcard string) []string {
 
 // SendMessageResponse represents the response for the send message API
 type SendMessageResponse struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
+	Success   bool   `json:"success"`
+	Message   string `json:"message"`
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // SendMessageRequest represents the request body for the send message API
@@ -1536,9 +1554,9 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string) (bool, string, string) {
 	if !client.IsConnected() {
-		return false, "Not connected to WhatsApp"
+		return false, "Not connected to WhatsApp", ""
 	}
 
 	mentionedJIDs := resolveMentionJIDs(client, mentions)
@@ -1549,7 +1567,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	if strings.Contains(recipient, "@") {
 		settingsLookupJID, err = types.ParseJID(recipient)
 		if err != nil {
-			return false, fmt.Sprintf("Error parsing JID: %v", err)
+			return false, fmt.Sprintf("Error parsing JID: %v", err), ""
 		}
 	} else {
 		settingsLookupJID = types.JID{
@@ -1566,7 +1584,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 
 	recipientJID, err := resolveRecipientJID(client, recipient)
 	if err != nil {
-		return false, err.Error()
+		return false, err.Error(), ""
 	}
 
 	msg := &waProto.Message{}
@@ -1580,7 +1598,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		// Read media file
 		mediaData, err := os.ReadFile(mediaPath)
 		if err != nil {
-			return false, fmt.Sprintf("Error reading media file: %v", err)
+			return false, fmt.Sprintf("Error reading media file: %v", err), ""
 		}
 
 		mediaType, mimeType, _ := classifyMediaPath(mediaPath)
@@ -1588,7 +1606,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		// Upload media to WhatsApp servers
 		upload, err = client.Upload(context.Background(), mediaData, mediaType)
 		if err != nil {
-			return false, fmt.Sprintf("Error uploading media: %v", err)
+			return false, fmt.Sprintf("Error uploading media: %v", err), ""
 		}
 
 		// Don't log the struct itself — UploadResponse carries the MediaKey
@@ -1631,7 +1649,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 					seconds = analyzedSeconds
 					waveform = analyzedWaveform
 				} else {
-					return false, fmt.Sprintf("Failed to analyze Ogg Opus file: %v", err)
+					return false, fmt.Sprintf("Failed to analyze Ogg Opus file: %v", err), ""
 				}
 			} else {
 				fmt.Printf("Not an Ogg Opus file: %s\n", mimeType)
@@ -1681,7 +1699,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 			// Unreachable today (classifyMediaPath only returns the four
 			// types above), but fail loudly rather than send an empty proto
 			// while still persisting media metadata for it.
-			return false, fmt.Sprintf("Unsupported media type for %s", mediaPath)
+			return false, fmt.Sprintf("Unsupported media type for %s", mediaPath), ""
 		}
 	} else if quotedMsgID != "" || len(mentionedJIDs) > 0 {
 		// Quoted reply and/or mentions: use ExtendedTextMessage so we can
@@ -1722,7 +1740,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	// recipient would silently miss the disappearing-message settings row.
 	settings, err := messageStore.GetChatEphemeralSettings(resolveUserJID(client, settingsLookupJID, types.EmptyJID).String())
 	if err != nil && err != sql.ErrNoRows {
-		return false, fmt.Sprintf("Error loading chat settings: %v", err)
+		return false, fmt.Sprintf("Error loading chat settings: %v", err), ""
 	}
 	if err == nil {
 		applyChatEphemeralSettings(msg, settings)
@@ -1732,7 +1750,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	resp, err := client.SendMessage(context.Background(), recipientJID, msg)
 
 	if err != nil {
-		return false, fmt.Sprintf("Error sending message: %v", err)
+		return false, fmt.Sprintf("Error sending message: %v", err), ""
 	}
 
 	// whatsmeow does not re-emit events.Message for messages this client
@@ -1768,7 +1786,11 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 	}
 
-	return true, fmt.Sprintf("Message sent to %s", recipient)
+	if messageStore != nil && recipientJID.Server == types.GroupServer {
+		snapshotGroupSend(client, messageStore, resp.ID, recipientJID, waLog.Stdout("Receipts", "WARN", true))
+	}
+
+	return true, fmt.Sprintf("Message sent to %s", recipient), resp.ID
 }
 
 // Extract quoted message info from ContextInfo
@@ -2170,6 +2192,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		quotedMessageId,
 	)
 	stored := err == nil
+	if stored && msg.Info.IsFromMe && msg.Info.Chat.Server == types.GroupServer {
+		snapshotGroupSend(client, messageStore, msg.Info.ID, msg.Info.Chat, logger)
+	}
 	if !stored {
 		// The row is what /api/download, get_message_context and mark-read key
 		// on; without it the message exists only downstream. Still forward the
@@ -2589,7 +2614,7 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 			req.Recipient, len(req.Message), resolvedMediaPath != "")
 
 		// Send the message
-		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
+		success, message, messageID := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
 		fmt.Printf("← /api/send success=%v status=%q\n", success, message)
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
@@ -2601,8 +2626,9 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 		// Send response
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{
-			Success: success,
-			Message: message,
+			Success:   success,
+			Message:   message,
+			MessageID: messageID,
 		})
 	}))
 
@@ -3187,29 +3213,10 @@ func main() {
 			handleHistorySync(client, messageStore, v, logger)
 
 		case *events.Receipt:
-			// Persist read state so consumers can distinguish genuine unread
-			// from "latest message is inbound". Only our own reads count.
-			if isSelfReadReceipt(v) {
-				chatJID := resolveLIDChat(client, v.Chat, v.SenderAlt, v.RecipientAlt, v.IsFromMe).String()
-				// Prefer the acknowledged messages' timestamps over the
-				// receipt event time so out-of-order delivery cannot advance
-				// the marker past an unread message.
-				readAt := v.Timestamp
-				ids := make([]string, len(v.MessageIDs))
-				for i, id := range v.MessageIDs {
-					ids[i] = string(id)
-				}
-				if ts, ok, err := messageStore.MaxMessageTimestamp(chatJID, ids); err != nil {
-					logger.Warnf("Failed to look up read receipt message times for %s: %v", chatJID, err)
-				} else if ok {
-					readAt = ts
-				}
-				if err := messageStore.MarkChatRead(chatJID, readAt); err != nil {
-					logger.Warnf("Failed to mark chat %s read: %v", chatJID, err)
-				}
-			}
+			handleReceipt(client, messageStore, v, logger)
 
 		case *events.GroupInfo:
+			groupMembers.Invalidate(v.JID)
 			if v.Ephemeral != nil {
 				expiration := uint32(0)
 				if v.Ephemeral.IsEphemeral {
