@@ -216,8 +216,8 @@ yours returns `from_me: false` and `status: null`; an unknown ID is an error.
   "from_me": true,
   "is_group": false,
   "status": "read",
-  "delivered_at": "2026-01-05T09:00:03Z",
-  "read_at": "2026-01-05T09:02:10Z",
+  "delivered_at": "2026-01-05T09:00:03+00:00",
+  "read_at": "2026-01-05T09:02:10+00:00",
   "played_at": null
 }
 ```
@@ -239,7 +239,7 @@ and a `per_recipient` list (at most 100; `per_recipient_truncated` marks a cut):
   "played": 0,
   "recipients_complete": true,
   "per_recipient": [
-    { "jid": "15550000001@s.whatsapp.net", "name": "Alice", "status": "read", "at": "2026-01-05T09:02:10Z" }
+    { "jid": "15550000001@s.whatsapp.net", "name": "Alice", "status": "read", "at": "2026-01-05T09:02:10+00:00" }
   ],
   "per_recipient_truncated": false
 }
