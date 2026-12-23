@@ -111,6 +111,21 @@ func writeOwnerOnlyFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// createOwnerOnlyDatabase makes an empty 0600 file for SQLite to fill: SQLite
+// takes an empty file as a new database and keeps its mode, and would create it
+// 0644 itself. The -wal, -shm and -journal files copy the database's mode. An
+// existing database keeps its permissions.
+func createOwnerOnlyDatabase(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
 func validateStorePathComponent(name, value string) error {
 	if value == "" || value == "." || value == ".." || filepath.IsAbs(value) ||
 		filepath.Base(value) != value || strings.ContainsAny(value, `/\\`) {
@@ -181,6 +196,10 @@ func NewMessageStore() (*MessageStore, error) {
 	// group/other readable.
 	if err := ensureOwnerOnlyDirectory("store"); err != nil {
 		return nil, fmt.Errorf("failed to create store directory: %v", err)
+	}
+
+	if err := createOwnerOnlyDatabase("store/messages.db"); err != nil {
+		return nil, fmt.Errorf("failed to create message database: %v", err)
 	}
 
 	// Open SQLite database for messages
@@ -3025,6 +3044,11 @@ func main() {
 	// same reasoning as NewMessageStore.
 	if err := ensureOwnerOnlyDirectory("store"); err != nil {
 		logger.Errorf("Failed to create store directory: %v", err)
+		return
+	}
+
+	if err := createOwnerOnlyDatabase(whatsmeowDBPath); err != nil {
+		logger.Errorf("Failed to create session database: %v", err)
 		return
 	}
 

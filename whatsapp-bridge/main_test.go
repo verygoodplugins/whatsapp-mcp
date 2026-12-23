@@ -19,6 +19,7 @@ import (
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -3086,6 +3087,50 @@ func TestNewMessageStoreCreatesMessagesChatJIDIndex(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected idx_messages_chat_jid to exist, found %d", count)
+	}
+}
+
+func TestNewMessageStoreCreatesOwnerOnlyDatabase(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatalf("NewMessageStore() failed: %v", err)
+	}
+	defer func() { _ = ms.Close() }()
+	assertPermissionBits(t, "store/messages.db", 0o600)
+}
+
+// The session database is opened by sqlstore in main(), so open it the same way.
+func TestCreateOwnerOnlyDatabaseIsKeptBySQLStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "whatsapp.db")
+	if err := createOwnerOnlyDatabase(path); err != nil {
+		t.Fatalf("createOwnerOnlyDatabase(%q): %v", path, err)
+	}
+
+	container, err := sqlstore.New(context.Background(), "sqlite3", "file:"+path+"?_foreign_keys=on", waLog.Noop)
+	if err != nil {
+		t.Fatalf("sqlstore.New() on an empty file: %v", err)
+	}
+	defer func() { _ = container.Close() }()
+	assertPermissionBits(t, path, 0o600)
+}
+
+func TestCreateOwnerOnlyDatabaseLeavesExistingFileUntouched(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.db")
+	if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+		t.Fatalf("create existing database: %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("set existing database permissions: %v", err)
+	}
+
+	if err := createOwnerOnlyDatabase(path); err != nil {
+		t.Fatalf("createOwnerOnlyDatabase(%q): %v", path, err)
+	}
+	assertPermissionBits(t, path, 0o644)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "existing" {
+		t.Fatalf("existing database changed: %q, %v", data, err)
 	}
 }
 
