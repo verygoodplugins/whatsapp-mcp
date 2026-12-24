@@ -63,6 +63,10 @@ def _read_bridge_token() -> str | None:
         return None
 
 
+# Mirrors maxHistoryCount in whatsapp-bridge/history_ondemand.go.
+MAX_HISTORY_REQUEST_COUNT = 500
+
+
 def _bridge_headers() -> dict[str, str]:
     token = _read_bridge_token()
     if not token:
@@ -1369,6 +1373,35 @@ def mark_messages_read(
         response = requests.post(
             f"{WHATSAPP_API_BASE_URL}/mark-read",
             json=payload,
+            headers=_bridge_headers(),
+        )
+
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+
+
+def request_chat_history(chat_jid: str, count: int = 50) -> tuple[bool, str]:
+    """Ask the phone, through the WhatsApp bridge, for older messages in one chat."""
+    try:
+        chat_jid = chat_jid.strip()
+        if not chat_jid:
+            return False, "Chat JID must be provided"
+        # The bridge silently clamps out-of-range counts; reject them here instead.
+        if not 1 <= count <= MAX_HISTORY_REQUEST_COUNT:
+            return False, f"Count must be between 1 and {MAX_HISTORY_REQUEST_COUNT}"
+
+        response = requests.post(
+            f"{WHATSAPP_API_BASE_URL}/history",
+            json={"chat_jid": chat_jid, "count": count},
             headers=_bridge_headers(),
         )
 
