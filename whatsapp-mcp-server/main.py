@@ -60,6 +60,9 @@ from whatsapp import (
 from whatsapp import (
     send_reaction as whatsapp_send_reaction,
 )
+from whatsapp import (
+    send_sticker as whatsapp_send_sticker,
+)
 
 # Initialize FastMCP server. Env-var handling is deferred to the __main__ block
 # so importing this module never parses env vars or exits the process.
@@ -446,6 +449,27 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> dict[str, A
 
     # Call the whatsapp_send_file function
     success, status_message = whatsapp_send_file(recipient, media_path, caption)
+    return {"success": success, "message": status_message}
+
+
+@mcp.tool()
+def send_sticker(recipient: str, message_id: str, chat_jid: str) -> dict[str, Any]:
+    """Send a sticker you received as a real WhatsApp sticker (not an image).
+
+    The sticker is taken from an existing sticker message (media_type "sticker")
+    and re-sent to the recipient. Sound stickers keep their sound when the bridge
+    stored it on arrival.
+
+    Args:
+        recipient: Either a phone number with country code (no + or symbols),
+                 or a JID (e.g., "123456789@s.whatsapp.net" or "123456789@g.us")
+        message_id: ID of the sticker message to send
+        chat_jid: JID of the chat containing that sticker message
+
+    Returns:
+        A dictionary containing success status and a status message
+    """
+    success, status_message = whatsapp_send_sticker(recipient, message_id, chat_jid)
     return {"success": success, "message": status_message}
 
 

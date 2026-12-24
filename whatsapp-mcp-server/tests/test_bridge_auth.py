@@ -82,6 +82,7 @@ def test_send_message_without_token_surfaces_bridge_401(monkeypatch, tmp_path):
         ("send_audio_message", ("12025551234", "FILE"), "/send"),
         ("download_media", ("msg-id", "12025551234@s.whatsapp.net"), "/download"),
         ("send_reaction", ("12025551234@s.whatsapp.net", "3AABCDEF01234567", "👍"), "/react"),
+        ("send_sticker", ("12025551234", "3AABCDEF01234567", "123456789@g.us"), "/send-sticker"),
         ("mark_messages_read", (["3AABCDEF01234567"], "12025551234@s.whatsapp.net"), "/mark-read"),
     ],
 )
@@ -164,6 +165,46 @@ def test_send_reaction_missing_message_id_returns_error():
     success, msg = whatsapp.send_reaction("12025551234@s.whatsapp.net", "", "👍")
     assert success is False
     assert "Message ID" in msg
+
+
+def test_send_sticker_posts_correct_payload(monkeypatch):
+    calls = []
+    monkeypatch.setenv("WHATSAPP_BRIDGE_TOKEN", "test-token")
+
+    def fake_post(url, json, headers=None):
+        calls.append({"url": url, "json": json, "headers": headers})
+        return DummyResponse(payload={"success": True, "message": "Message sent to 12025551234"})
+
+    monkeypatch.setattr(whatsapp.requests, "post", fake_post)
+
+    success, message = whatsapp.send_sticker("12025551234", "3AABCDEF01234567", "123456789@g.us")
+
+    assert success is True
+    assert message == "Message sent to 12025551234"
+    assert calls == [
+        {
+            "url": f"{whatsapp.WHATSAPP_API_BASE_URL}/send-sticker",
+            "json": {"recipient": "12025551234", "message_id": "3AABCDEF01234567", "chat_jid": "123456789@g.us"},
+            "headers": {"Authorization": "Bearer test-token"},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recipient", "message_id", "chat_jid", "expected_message"),
+    [
+        ("", "3AABCDEF01234567", "123456789@g.us", "Recipient"),
+        ("12025551234", "", "123456789@g.us", "Message ID"),
+        ("12025551234", "3AABCDEF01234567", "", "Chat JID"),
+    ],
+)
+def test_send_sticker_validates_input(monkeypatch, recipient, message_id, chat_jid, expected_message):
+    monkeypatch.setattr(whatsapp.requests, "post", lambda *a, **k: pytest.fail("bridge must not be called"))
+
+    success, message = whatsapp.send_sticker(recipient, message_id, chat_jid)
+
+    assert success is False
+    assert expected_message in message
 
 
 def test_mark_messages_read_posts_correct_payload(monkeypatch):
