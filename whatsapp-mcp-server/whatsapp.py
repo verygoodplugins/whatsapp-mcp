@@ -2,6 +2,7 @@ import json
 import os
 import os.path
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +48,42 @@ def _connect_messages_db() -> sqlite3.Connection:
                 "Start the bridge once so it creates the store, or point WHATSAPP_DB_PATH at it."
             ) from exc
         raise
+
+
+def transcription_context_messages(message_id: str, chat_jid: str) -> list[str]:
+    """Return small excerpts of nearby, non-revoked text for one exact audio row."""
+    try:
+        with closing(_connect_messages_db()) as connection:
+            target = connection.execute(
+                """
+                SELECT julianday(timestamp), rowid FROM messages
+                WHERE id = ? AND chat_jid = ? AND media_type = 'audio' AND deleted_at IS NULL
+                """,
+                (message_id, chat_jid),
+            ).fetchone()
+            if target is None or target[0] is None:
+                return []
+
+            excerpts = []
+            # Only these fixed operators and sort directions enter the SQL.
+            for operator, direction in (("<", "DESC"), (">", "ASC")):
+                rows = connection.execute(
+                    f"""
+                    SELECT substr(content, 1, 200) FROM messages
+                    WHERE chat_jid = ? AND (julianday(timestamp), rowid) {operator} (?, ?)
+                      AND deleted_at IS NULL AND COALESCE(media_type, '') = ''
+                      AND trim(content) <> '' AND ltrim(content) NOT LIKE '[transcript%'
+                    ORDER BY julianday(timestamp) {direction}, rowid {direction} LIMIT 4
+                    """,
+                    (chat_jid, *target),
+                )
+                excerpts.append([content for (content,) in rows])
+            before, after = excerpts
+            return before + after
+    except (FileNotFoundError, sqlite3.Error):
+        # Older stores may not have deleted_at. Transcribe without hints rather
+        # than reading context that cannot be checked for revocation.
+        return []
 
 
 def _read_bridge_token() -> str | None:

@@ -11,6 +11,7 @@ audio only to the endpoint explicitly configured by the operator.
 """
 
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -160,8 +161,40 @@ def decode_command(source: Path, destination: Path) -> list[str]:
     ]
 
 
-def whisper_command(model: str, wav: Path, lang: str) -> list[str]:
-    return [WHISPER_BINARY, "-m", model, "-l", lang, "-nt", "-f", str(wav)]
+def glossary_prompt(excerpts: list[str]) -> str:
+    """Prefer acronyms and likely proper names over full conversational text."""
+    acronyms: list[str] = []
+    names: list[str] = []
+    seen: set[str] = set()
+    for excerpt in excerpts:
+        for token in excerpt.split():
+            word = token.strip(".,!?;:\"'“”‘’()[]{}")
+            letters = re.split(r"[-'’]", word)
+            if not 3 <= len(word) <= 32 or not all(part.isalpha() for part in letters):
+                continue
+            if not (word.isupper() or word[0].isupper() and word[1:].islower()):
+                continue
+            key = word.casefold()
+            if key not in seen:
+                seen.add(key)
+                (acronyms if word.isupper() else names).append(word)
+
+    terms: list[str] = []
+    prefix = "Names and terms: "
+    for word in acronyms + names:
+        candidate = prefix + ", ".join([*terms, word])
+        if len(candidate.encode("utf-8")) <= 200:
+            terms.append(word)
+        if len(terms) == 12:
+            break
+    return prefix + ", ".join(terms) if terms else ""
+
+
+def whisper_command(model: str, wav: Path, lang: str, *, prompt: str = "") -> list[str]:
+    command = [WHISPER_BINARY, "-m", model, "-l", lang, "-nt", "-f", str(wav)]
+    if prompt:
+        command.extend(["--prompt", prompt])
+    return command
 
 
 def normalise(text: str) -> str:
@@ -170,7 +203,12 @@ def normalise(text: str) -> str:
 
 
 def transcribe_file(
-    path: str | Path, work_dir: str | Path, model: str | None = None, provider: str = "whisper_cpp"
+    path: str | Path,
+    work_dir: str | Path,
+    model: str | None = None,
+    provider: str = "whisper_cpp",
+    *,
+    prompt: str = "",
 ) -> str:
     """Transcribe one audio file and return its text.
 
@@ -196,8 +234,13 @@ def transcribe_file(
         detail = decoded.stderr.decode(errors="replace").strip()[:200]
         raise TranscriptionError(f"Could not decode the audio: {detail}")
 
-    recognised = run_command(whisper_command(resolved_model, wav, language()), timeout=TRANSCRIPTION_TIMEOUT)
+    recognised = run_command(
+        whisper_command(resolved_model, wav, language(), prompt=prompt), timeout=TRANSCRIPTION_TIMEOUT
+    )
     if recognised.returncode != 0:
+        if prompt:
+            # whisper-cli may include the prompt in its diagnostics.
+            raise TranscriptionError("Transcription failed while using the local glossary")
         detail = recognised.stderr.decode(errors="replace").strip()[:200]
         raise TranscriptionError(f"Transcription failed: {detail}")
 

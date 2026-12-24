@@ -14,6 +14,7 @@ from parent_watchdog import install_stdio_parent_watchdog
 from whatsapp import (
     MESSAGES_DB_PATH,
     msg_to_dict,
+    transcription_context_messages,
 )
 from whatsapp import (
     download_media as whatsapp_download_media,
@@ -526,7 +527,9 @@ def view_media(
 
 
 @mcp.tool()
-def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dict[str, Any]:
+def transcribe_audio(
+    message_id: str, chat_jid: str, force: bool = False, use_chat_context: bool = False
+) -> dict[str, Any]:
     """Transcribe a WhatsApp voice note and return its text.
 
     Runs whisper.cpp locally by default, or sends audio to the operator's
@@ -543,6 +546,9 @@ def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dic
         message_id: The ID of the message containing the voice note
         chat_jid: The JID of the chat containing the message
         force: Transcribe again even when a transcript is already stored
+        use_chat_context: Give local whisper.cpp a short glossary from nearby
+            messages in this chat. Defaults to false, is ignored by HTTP
+            providers, and does not invalidate a stored transcript.
 
     Returns:
         A dictionary with success status and the transcript
@@ -573,8 +579,11 @@ def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dic
     try:
         provider = transcription.provider_name()
         model = transcription.configured_model(provider)
+        prompt = ""
+        if use_chat_context and provider == "whisper_cpp":
+            prompt = transcription.glossary_prompt(transcription_context_messages(message_id, chat_jid))
         with tempfile.TemporaryDirectory() as work_dir:
-            text = transcription.transcribe_file(file_path, work_dir, model=model, provider=provider)
+            text = transcription.transcribe_file(file_path, work_dir, model=model, provider=provider, prompt=prompt)
     except transcription.TranscriptionError as exc:
         return {"success": False, "message": str(exc)}
 

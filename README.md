@@ -349,6 +349,12 @@ prefixed with `[transcript (whisper <model>)]` or
 `[transcript (openai_compatible <model>)]` so they cannot be mistaken for
 text a human typed, and a real message is never overwritten.
 
+Set `use_chat_context=true` to give local whisper.cpp a short glossary of likely
+names and acronyms from nearby text in the same chat. This is off by default.
+The glossary can influence recognition and may be visible to local processes
+that can inspect command-line arguments. The HTTP provider never receives it.
+Use `force=true` to regenerate an already stored transcript with the glossary.
+
 **Requirements:** [whisper.cpp](https://github.com/ggerganov/whisper.cpp)
 (`whisper-cli` on `PATH`), FFmpeg, and `WHISPER_MODEL` pointing at a model
 file. Optionally `WHISPER_LANGUAGE` (default `auto`).
@@ -382,6 +388,7 @@ Cache reads and writes use both message ID and chat JID.
 - `message_id` (required): ID of the message with the voice note
 - `chat_jid` (required): JID of the chat containing the message
 - `force` (optional): transcribe again even when a transcript is stored
+- `use_chat_context` (optional): use a local glossary for this transcription (default: `false`)
 
 ### Chat Operations
 

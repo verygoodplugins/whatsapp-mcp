@@ -8,11 +8,14 @@ clients — which is indistinguishable from "this note was never transcribed".
 
 import sqlite3
 import subprocess
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 import transcription
+import whatsapp
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +56,113 @@ def _make_db(path):
 @pytest.fixture
 def db(tmp_path):
     return _make_db(tmp_path / "messages.db")
+
+
+@pytest.fixture
+def context_db(tmp_path, monkeypatch):
+    path = tmp_path / "context.db"
+    stamp = "2026-01-02T03:04:05Z"
+    rows = [
+        ("voice1", "other@g.us", "", "audio", None),
+        ("other-text", "other@g.us", "Unrelated", "", None),
+        ("previous", "chat@g.us", "Riunione con Élodie e NASA", "", None),
+        ("revoked", "chat@g.us", "Revoked", "", stamp),
+        ("voice1", "chat@g.us", "", "audio", None),
+        ("image", "chat@g.us", "Caption", "image", None),
+        ("generated", "chat@g.us", " [transcript (whisper model)] Synthetic", None, None),
+        ("next", "chat@g.us", "Conferma NASA", None, None),
+    ]
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE messages (id, chat_jid, content, media_type, deleted_at, timestamp, PRIMARY KEY (id, chat_jid))"
+        )
+        connection.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)", [(*row, stamp) for row in rows])
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(path))
+    return str(path)
+
+
+def test_context_uses_exact_audio_key_and_orders_same_second_neighbors(context_db):
+    assert whatsapp.transcription_context_messages("voice1", "chat@g.us") == [
+        "Riunione con Élodie e NASA",
+        "Conferma NASA",
+    ]
+    assert whatsapp.transcription_context_messages("voice1", "other@g.us") == ["Unrelated"]
+    assert whatsapp.transcription_context_messages("voice1", "absent@g.us") == []
+    assert whatsapp.transcription_context_messages("previous", "chat@g.us") == []
+    with closing(sqlite3.connect(context_db)) as connection, connection:
+        connection.execute("UPDATE messages SET deleted_at = timestamp WHERE id = 'voice1' AND chat_jid = 'chat@g.us'")
+    assert whatsapp.transcription_context_messages("voice1", "chat@g.us") == []
+
+
+def test_context_orders_real_instants_across_utc_offsets(context_db):
+    with closing(sqlite3.connect(context_db)) as connection, connection:
+        connection.executemany(
+            "UPDATE messages SET timestamp = ? WHERE id = ?",
+            [("2026-01-02T05:04:04+02:00", "previous"), ("2026-01-02T02:04:06-01:00", "next")],
+        )
+    assert whatsapp.transcription_context_messages("voice1", "chat@g.us") == [
+        "Riunione con Élodie e NASA",
+        "Conferma NASA",
+    ]
+
+
+def test_context_unavailable_for_legacy_or_missing_store(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", db)
+    assert whatsapp.transcription_context_messages("voice1", "chat@g.us") == []
+    absent = tmp_path / "missing.db"
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(absent))
+    assert whatsapp.transcription_context_messages("voice1", "chat@g.us") == []
+    assert not absent.exists()
+
+
+def test_glossary_prefers_acronyms_preserves_unicode_and_limits_size():
+    prompt = transcription.glossary_prompt(["Élodie NASA Élodie 123456 %%", " ".join("É" + c * 30 for c in "abcdefg")])
+    assert prompt.startswith("Names and terms: NASA, Élodie")
+    assert prompt.count("Élodie") == 1 and "123456" not in prompt
+    assert len(prompt.encode("utf-8")) <= 200
+    assert transcription.glossary_prompt(["lowercase 12345 --flag"]) == ""
+
+
+def test_tool_adds_glossary_only_when_requested_and_preserves_cache(context_db, tmp_path, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "MESSAGES_DB_PATH", context_db)
+    audio = tmp_path / "voice.ogg"
+    audio.write_bytes(b"synthetic audio")
+    monkeypatch.setattr(main, "whatsapp_download_media", Mock(return_value=str(audio)))
+    monkeypatch.setattr(transcription, "configured_model", lambda _provider: "m.bin")
+    monkeypatch.setattr(transcription.shutil, "which", lambda tool: tool)
+    commands = []
+
+    def run(command, **_kwargs):
+        if command[0] == "ffmpeg":
+            Path(command[-1]).touch()
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, b"synthetic transcript", b"")
+
+    monkeypatch.setattr(transcription, "run_command", run)
+    initial = main.transcribe_audio("voice1", "chat@g.us")
+    assert initial["success"] and "--prompt" not in commands[0]
+    assert main.transcribe_audio("voice1", "chat@g.us", use_chat_context=True)["transcript"] == initial["transcript"]
+    assert len(commands) == 1
+    assert main.transcribe_audio("voice1", "chat@g.us", force=True, use_chat_context=True)["success"]
+    assert commands[1][-2:] == ["--prompt", "Names and terms: NASA, Riunione, Élodie, Conferma"]
+
+
+def test_whisper_error_does_not_echo_glossary(tmp_path, monkeypatch):
+    audio = tmp_path / "voice.ogg"
+    audio.touch()
+    (tmp_path / "voice.wav").touch()
+    monkeypatch.setattr(transcription.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(
+        transcription,
+        "run_command",
+        Mock(side_effect=[Mock(returncode=0), Mock(returncode=1, stderr=b"private glossary term")]),
+    )
+    with pytest.raises(transcription.TranscriptionError, match="local glossary") as error:
+        transcription.transcribe_file(audio, tmp_path, model="m.bin", prompt="private glossary term")
+    assert "private glossary term" not in str(error.value)
 
 
 def _content(db_path, message_id, chat_jid="chat@g.us"):
@@ -295,8 +405,12 @@ def test_tool_dispatches_stores_and_reuses_chat_scoped_transcript(db, http_provi
     assert main.transcribe_audio("voice1", "chat@g.us")["transcript"] == result["transcript"]
     download.assert_called_once_with("voice1", "chat@g.us")
     monkeypatch.setenv("WHATSAPP_TRANSCRIPTION_PROVIDER", "openai_compatible")
-    assert main.transcribe_audio("voice1", "chat@g.us", force=True)["success"]
+    hint_lookup = Mock(side_effect=AssertionError("HTTP provider must not read chat context"))
+    monkeypatch.setattr(main, "transcription_context_messages", hint_lookup)
+    assert main.transcribe_audio("voice1", "chat@g.us", force=True, use_chat_context=True)["success"]
     assert post.call_count == 2
+    hint_lookup.assert_not_called()
+    assert post.call_args.kwargs["data"] == {"model": "parakeet", "response_format": "json"}
 
 
 def test_subprocess_timeout_becomes_tool_error(monkeypatch):
