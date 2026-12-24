@@ -351,8 +351,9 @@ def send_message(
         message: The message text to send
         quoted_message_id: ID of the message to reply to (optional). When set, the sent
                            message will appear as a quoted reply in WhatsApp.
-        quoted_sender_jid: Full JID of the author of the quoted message. Required for
-                           group replies so WhatsApp renders the correct attribution.
+        quoted_sender_jid: Full JID of the author of the quoted message (optional). The
+                           bridge uses the author stored for quoted_message_id; this is
+                           only a fallback when that message is not in the local store.
         quoted_content: Text content of the quoted message, used for the reply preview.
                         Only plain text is supported; media previews are not included.
         mentions: Users to @-mention, as phone numbers with country code but no + (e.g.

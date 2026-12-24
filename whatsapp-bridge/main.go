@@ -830,6 +830,51 @@ func (store *MessageStore) GetMessageIsFromMe(id, chatJID string) (*bool, error)
 	return &isFromMe, nil
 }
 
+// GetQuotedAuthor returns the stored sender (bare user part) and origin of a
+// message, so an outbound quoted reply attributes the quote to its real author
+// instead of trusting the caller-supplied JID. found is false when the message
+// is not in the local store.
+func (store *MessageStore) GetQuotedAuthor(id, chatJID string) (sender string, isFromMe bool, found bool, err error) {
+	err = store.db.QueryRow(
+		"SELECT sender, is_from_me FROM messages WHERE id = ? AND chat_jid = ?",
+		id, chatJID,
+	).Scan(&sender, &isFromMe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	return sender, isFromMe, true, nil
+}
+
+// resolveQuotedParticipant picks the ContextInfo.Participant for a quoted
+// reply. A wrong or empty participant makes every group member's client show
+// the quote as their own message ("replied to you"), so the stored author wins
+// over the caller's value; the caller's value is only a fallback, normalized
+// to a full JID.
+func resolveQuotedParticipant(client *whatsmeow.Client, store *MessageStore, chatJID, quotedMsgID, callerJID string) string {
+	if store != nil {
+		sender, fromMe, found, err := store.GetQuotedAuthor(quotedMsgID, chatJID)
+		if err == nil && found {
+			if fromMe && client != nil && client.Store != nil && client.Store.ID != nil {
+				return client.Store.ID.ToNonAD().String()
+			}
+			if sender != "" {
+				if strings.Contains(sender, "@") {
+					return sender
+				}
+				return sender + "@s.whatsapp.net"
+			}
+		}
+	}
+	c := strings.TrimSpace(callerJID)
+	if c != "" && !strings.Contains(c, "@") {
+		c = strings.TrimPrefix(c, "+") + "@s.whatsapp.net"
+	}
+	return c
+}
+
 // bareSenderUser normalizes a phone/LID or full JID to the bare user part
 // stored in messages.sender.
 func bareSenderUser(s string) string {
@@ -1692,7 +1737,21 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		ctx := &waProto.ContextInfo{}
 		if quotedMsgID != "" {
 			ctx.StanzaID = proto.String(quotedMsgID)
-			ctx.Participant = proto.String(quotedSenderJID)
+			participant := resolveQuotedParticipant(client, messageStore, storageJID.String(), quotedMsgID, quotedSenderJID)
+			// Groups are LID-addressed: name the quoted author by LID when known,
+			// as WhatsApp's own clients do, so attribution matches on every device.
+			if storageJID.Server == types.GroupServer && strings.HasSuffix(participant, "@s.whatsapp.net") {
+				if pj, perr := types.ParseJID(participant); perr == nil {
+					if own := client.Store.ID; own != nil && pj.User == own.User && !client.Store.LID.IsEmpty() {
+						participant = client.Store.LID.ToNonAD().String()
+					} else if lid, lerr := client.Store.LIDs.GetLIDForPN(context.Background(), pj); lerr == nil && !lid.IsEmpty() {
+						participant = lid.String()
+					}
+				}
+			}
+			if participant != "" {
+				ctx.Participant = proto.String(participant)
+			}
 			ctx.QuotedMessage = &waProto.Message{Conversation: proto.String(quotedContent)}
 		}
 		ctx.MentionedJID = mentionedJIDs

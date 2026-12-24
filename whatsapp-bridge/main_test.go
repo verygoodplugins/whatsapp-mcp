@@ -3599,3 +3599,26 @@ func TestIsSelfUser(t *testing.T) {
 		t.Fatal("isSelfUser(nil, ...) = true, want false")
 	}
 }
+
+func TestResolveQuotedParticipant_UsesStoredAuthor(t *testing.T) {
+	store := newTestMessageStore(t)
+	chatJID := "120363000000000000@g.us"
+	if err := store.StoreMessage("q1", chatJID, "15551112222", "hi", time.Now(), false, "", "", "", nil, nil, nil, 0, ""); err != nil {
+		t.Fatalf("store message: %v", err)
+	}
+
+	cases := []struct{ name, id, caller, want string }{
+		{"stored author wins over wrong caller JID", "q1", "15559999999@s.whatsapp.net", "15551112222@s.whatsapp.net"},
+		{"stored author fills empty caller JID", "q1", "", "15551112222@s.whatsapp.net"},
+		{"unknown message falls back to caller, normalized", "missing", "+15553334444", "15553334444@s.whatsapp.net"},
+		{"unknown message keeps full caller JID", "missing", "123@lid", "123@lid"},
+		{"unknown message and no caller JID", "missing", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveQuotedParticipant(nil, store, chatJID, tc.id, tc.caller); got != tc.want {
+				t.Fatalf("resolveQuotedParticipant() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
