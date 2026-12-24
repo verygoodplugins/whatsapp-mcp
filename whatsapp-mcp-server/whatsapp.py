@@ -3,7 +3,7 @@ import os
 import os.path
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -1052,6 +1052,160 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
     finally:
         if "conn" in locals():
             conn.close()
+
+
+CALL_RESULTS = (
+    "ended",
+    "answered",
+    "missed",
+    "rejected",
+    "unanswered",
+    "failed",
+    "scheduled",
+    "unknown",
+    "in_progress",
+)
+
+
+def _table_columns(cursor: sqlite3.Cursor, table: str) -> set[str]:
+    return {row[1] for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _utc_filter_value(value: str, name: str) -> str:
+    """Parse an ISO-8601 bound into the UTC text form the bridge stores timestamps in."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"Invalid date format for '{name}': {value}. Please use ISO-8601 format.")
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def list_calls(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: str | None = None,
+    limit: int = 50,
+    page: int = 0,
+) -> list[dict[str, Any]]:
+    """List voice/video calls from the bridge's `calls` table, newest first.
+
+    Rows come from two sources (the `source` field): `live` call events, which
+    a linked device only receives for incoming calls and whose ring-only
+    duration is not reported, and `call_log`, the phone's own call log, which
+    also covers outgoing calls and carries the real talk time.
+
+    Args:
+        jid: Contact phone number, phone JID, LID, or group JID. Matches the
+            chat or the caller in any of the contact's JID forms.
+        after / before: ISO-8601 bounds on the call start time (exclusive).
+            Bounds without an offset are taken as UTC.
+        result: Only calls with this outcome (see CALL_RESULTS).
+        limit / page: Pagination.
+    """
+    if result is not None and result not in CALL_RESULTS:
+        raise ValueError(f"Invalid result {result!r}. Use one of: {', '.join(CALL_RESULTS)}.")
+    try:
+        conn = _connect_messages_db()
+        cursor = conn.cursor()
+        columns = _table_columns(cursor, "calls")
+        if not columns:
+            return []
+        source_col = "source" if "source" in columns else "'live'"
+
+        where: list[str] = []
+        params: list[Any] = []
+        if jid:
+            aliases = _sender_aliases(jid) if not jid.endswith("@g.us") else [jid]
+            placeholders = ",".join("?" * len(aliases))
+            where.append(f"(chat_jid IN ({placeholders}) OR from_jid IN ({placeholders}))")
+            params.extend(aliases + aliases)
+        if after:
+            where.append("datetime(timestamp) > ?")
+            params.append(_utc_filter_value(after, "after"))
+        if before:
+            where.append("datetime(timestamp) < ?")
+            params.append(_utc_filter_value(before, "before"))
+        if result:
+            where.append("result = ?")
+            params.append(result)
+
+        sql = (
+            "SELECT call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group,"
+            f" result, duration_sec, ended_at, reason, {source_col} FROM calls"
+        )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        # datetime() normalizes each stored offset to UTC: older bridges
+        # stored live calls in the host's zone, so raw text doesn't sort.
+        sql += " ORDER BY datetime(timestamp) DESC, call_id LIMIT ? OFFSET ?"
+        params.extend([limit, page * limit])
+        rows = cursor.execute(sql, params).fetchall()
+    except sqlite3.Error as e:
+        print(f"Database error: {e}")
+        return []
+    finally:
+        if "conn" in locals():
+            conn.close()
+
+    phones: dict[str, str] = {}
+    names: dict[str, str] = {}
+
+    def phone_jid(value: str | None) -> str | None:
+        # Live rows carry the event's JID, usually a LID; chats are keyed by
+        # phone JID, so report that form when the LID map knows it.
+        if not value or not value.endswith("@lid"):
+            return value
+        if value not in phones:
+            pn = _resolve_lid_to_phone(value)
+            phones[value] = f"{pn}@s.whatsapp.net" if pn else value
+        return phones[value]
+
+    def name_of(value: str | None) -> str | None:
+        if not value:
+            return None
+        if value not in names:
+            names[value] = get_sender_name(value)
+        return names[value]
+
+    calls = []
+    for (
+        call_id,
+        chat_jid,
+        from_jid,
+        ts,
+        is_from_me,
+        call_type,
+        is_group,
+        res,
+        duration,
+        ended_at,
+        reason,
+        source,
+    ) in rows:
+        chat_jid, from_jid = phone_jid(chat_jid), phone_jid(from_jid)
+        calls.append(
+            {
+                "call_id": call_id,
+                "timestamp": ts,
+                "chat_jid": chat_jid,
+                "chat_name": name_of(chat_jid),
+                "caller": None if is_from_me else name_of(from_jid),
+                "direction": "outgoing" if is_from_me else "incoming",
+                "call_type": call_type,
+                "is_group": bool(is_group),
+                "result": res,
+                # A live row's duration and end are only when it stopped
+                # ringing on this device, not when the conversation ended.
+                "duration_sec": duration if source == "call_log" else None,
+                "ended_at": ended_at if source == "call_log" else None,
+                "reason": reason or None,
+                "source": source,
+            }
+        )
+    return calls
 
 
 def get_chat(chat_jid: str, include_last_message: bool = True) -> dict[str, Any] | None:
