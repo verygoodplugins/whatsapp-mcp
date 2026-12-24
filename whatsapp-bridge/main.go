@@ -1905,6 +1905,22 @@ func extractMediaInfo(msg *waProto.Message, msgTimestamp time.Time, msgID string
 			stk.GetURL(), stk.GetMediaKey(), stk.GetFileSHA256(), stk.GetFileEncSHA256(), stk.GetFileLength()
 	}
 
+	// Business template / interactive messages carry their attachment in a header
+	// (e.g. e-invoices sent as a document template). Treat it like a plain document.
+	var headerDoc *waProto.DocumentMessage
+	if tpl := msg.GetTemplateMessage(); tpl != nil {
+		headerDoc = tpl.GetHydratedTemplate().GetDocumentMessage()
+		if headerDoc == nil {
+			headerDoc = tpl.GetHydratedFourRowTemplate().GetDocumentMessage()
+		}
+	}
+	if headerDoc == nil {
+		headerDoc = msg.GetInteractiveMessage().GetHeader().GetDocumentMessage()
+	}
+	if headerDoc != nil {
+		return extractMediaInfo(&waProto.Message{DocumentMessage: headerDoc}, msgTimestamp, msgID)
+	}
+
 	return "", "", "", nil, nil, nil, 0
 }
 
