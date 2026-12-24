@@ -3009,6 +3009,22 @@ func renderPairingQRCodes(qrChan <-chan whatsmeow.QRChannelItem, w io.Writer, re
 	return pairingQRChannelClosed
 }
 
+// requestFullHistoryAtPair asks the phone for its whole history at pairing.
+// It edits whatsmeow's default HistorySyncConfig rather than replacing it:
+// the defaults also advertise what this client can take (call-log history,
+// group history, reactions and polls, ...), and a phone told nothing
+// about a capability doesn't send that data.
+func requestFullHistoryAtPair(props *waCompanionReg.DeviceProps) {
+	props.RequireFullSync = proto.Bool(true)
+	if props.HistorySyncConfig == nil {
+		props.HistorySyncConfig = &waCompanionReg.DeviceProps_HistorySyncConfig{}
+	}
+	cfg := props.HistorySyncConfig
+	cfg.FullSyncDaysLimit = proto.Uint32(3650)
+	cfg.FullSyncSizeMbLimit = proto.Uint32(102400)
+	cfg.StorageQuotaMb = proto.Uint32(102400)
+}
+
 func main() {
 	flag.Parse()
 
@@ -3062,12 +3078,7 @@ func main() {
 	// whatsapp.db and re-scanning the QR code. The flag defaults to false so
 	// normal launchd-managed restarts don't accidentally trigger a huge sync.
 	if *fullHistoryPairFlag {
-		store.DeviceProps.RequireFullSync = proto.Bool(true)
-		store.DeviceProps.HistorySyncConfig = &waCompanionReg.DeviceProps_HistorySyncConfig{
-			FullSyncDaysLimit:   proto.Uint32(3650),
-			FullSyncSizeMbLimit: proto.Uint32(102400),
-			StorageQuotaMb:      proto.Uint32(102400),
-		}
+		requestFullHistoryAtPair(store.DeviceProps)
 		logger.Infof("--full-history-pair enabled: requesting full history (days=3650, sizeMb=102400)")
 	}
 
