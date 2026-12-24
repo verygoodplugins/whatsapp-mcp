@@ -1261,6 +1261,10 @@ type SendMessageRequest struct {
 	// text must contain a matching "@<number>" token for each entry, or the
 	// mention won't render on recipients' devices.
 	Mentions []string `json:"mentions,omitempty"`
+	// TypingSeconds, when set, shows "typing…" in the chat for that long
+	// (capped at 60 s) before the message is sent. The HTTP call returns
+	// only after the message is sent.
+	TypingSeconds float64 `json:"typing_seconds,omitempty"`
 }
 
 // MarkReadRequest is the request body for the /api/mark-read endpoint.
@@ -2587,6 +2591,12 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		// contain secrets the user pasted into a chat.
 		fmt.Printf("→ /api/send recipient=%q message_len=%d has_media=%v\n",
 			req.Recipient, len(req.Message), resolvedMediaPath != "")
+
+		typeFor(r.Context(), client, req.Recipient, req.TypingSeconds)
+		if r.Context().Err() != nil {
+			fmt.Println("← /api/send cancelled while typing")
+			return
+		}
 
 		// Send the message
 		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions)
