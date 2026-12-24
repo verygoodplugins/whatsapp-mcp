@@ -123,6 +123,7 @@ func newTestMessageStore(t *testing.T) *MessageStore {
 			duration_sec INTEGER,
 			ended_at TIMESTAMP,
 			reason TEXT,
+			source TEXT NOT NULL DEFAULT 'live',
 			PRIMARY KEY (call_id, chat_jid)
 		);
 	`)
@@ -1980,10 +1981,10 @@ func TestCallStateMachine_AllTransitions(t *testing.T) {
 					return ms.StoreCallOffer("call-answered", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false)
 				}},
 				{"accept", func(ms *MessageStore) error {
-					return ms.MarkCallAnswered("call-answered", "creator@s.whatsapp.net")
+					return ms.MarkCallAnswered("call-answered")
 				}},
 				{"terminate", func(ms *MessageStore) error {
-					return ms.MarkCallTerminated("call-answered", "creator@s.whatsapp.net", "normal", t90)
+					return ms.MarkCallTerminated("call-answered", "normal", t90)
 				}},
 			},
 			wantResult:   "ended",
@@ -1999,7 +2000,7 @@ func TestCallStateMachine_AllTransitions(t *testing.T) {
 					return ms.StoreCallOffer("call-missed", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false)
 				}},
 				{"terminate", func(ms *MessageStore) error {
-					return ms.MarkCallTerminated("call-missed", "creator@s.whatsapp.net", "timeout", t30)
+					return ms.MarkCallTerminated("call-missed", "timeout", t30)
 				}},
 			},
 			wantResult:   "missed",
@@ -2015,10 +2016,10 @@ func TestCallStateMachine_AllTransitions(t *testing.T) {
 					return ms.StoreCallOffer("call-rejected", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false)
 				}},
 				{"reject", func(ms *MessageStore) error {
-					return ms.MarkCallRejected("call-rejected", "creator@s.whatsapp.net")
+					return ms.MarkCallRejected("call-rejected")
 				}},
 				{"terminate", func(ms *MessageStore) error {
-					return ms.MarkCallTerminated("call-rejected", "creator@s.whatsapp.net", "rejected_by_user", t30)
+					return ms.MarkCallTerminated("call-rejected", "rejected_by_user", t30)
 				}},
 			},
 			wantResult:   "rejected",
@@ -2034,13 +2035,13 @@ func TestCallStateMachine_AllTransitions(t *testing.T) {
 					return ms.StoreCallOffer("call-dup-offer", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false)
 				}},
 				{"accept", func(ms *MessageStore) error {
-					return ms.MarkCallAnswered("call-dup-offer", "creator@s.whatsapp.net")
+					return ms.MarkCallAnswered("call-dup-offer")
 				}},
 				{"duplicate offer (should be ignored)", func(ms *MessageStore) error {
 					return ms.StoreCallOffer("call-dup-offer", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false)
 				}},
 				{"terminate", func(ms *MessageStore) error {
-					return ms.MarkCallTerminated("call-dup-offer", "creator@s.whatsapp.net", "normal", t90)
+					return ms.MarkCallTerminated("call-dup-offer", "normal", t90)
 				}},
 			},
 			wantResult:   "ended",
@@ -2085,13 +2086,13 @@ func TestCallStateMachine_AcceptAndRejectAreNoOpAfterTerminate(t *testing.T) {
 	if err := ms.StoreCallOffer("call-late", "creator@s.whatsapp.net", "creator@s.whatsapp.net", t0, false, "voice", false); err != nil {
 		t.Fatalf("offer: %v", err)
 	}
-	if err := ms.MarkCallTerminated("call-late", "creator@s.whatsapp.net", "timeout", t0.Add(30*time.Second)); err != nil {
+	if err := ms.MarkCallTerminated("call-late", "timeout", t0.Add(30*time.Second)); err != nil {
 		t.Fatalf("terminate: %v", err)
 	}
 
 	// These should be no-ops because the row is already 'missed', not 'in_progress'.
-	_ = ms.MarkCallAnswered("call-late", "creator@s.whatsapp.net")
-	_ = ms.MarkCallRejected("call-late", "creator@s.whatsapp.net")
+	_ = ms.MarkCallAnswered("call-late")
+	_ = ms.MarkCallRejected("call-late")
 
 	result, _, _, _ := queryCallResult(ms, "call-late", "creator@s.whatsapp.net")
 	if result != "missed" {
