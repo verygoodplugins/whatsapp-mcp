@@ -2734,6 +2734,102 @@ func TestMarkReadHandler_NoAuth_Returns401(t *testing.T) {
 	}
 }
 
+func TestMarkChatReadHandler_InvalidRequests_Return400(t *testing.T) {
+	const token = "supersecrettoken1234567890abcdef"
+	handler := newRESTMux(newTestClient(&mockLIDStore{}), newTestMessageStore(t), 8080, token, nil)
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"empty body", `{}`},
+		{"blank chat_jid", `{"chat_jid":"  "}`},
+		{"invalid chat_jid", `{"chat_jid":"15551234567"}`},
+		{"no stored messages", `{"chat_jid":"15551234567@s.whatsapp.net"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/mark-chat-read", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+
+			handler.ServeHTTP(resp, req)
+
+			if resp.Code != http.StatusBadRequest {
+				t.Errorf("body=%q: expected 400, got %d", tc.body, resp.Code)
+			}
+		})
+	}
+}
+
+func TestMarkChatReadHandler_NotLoggedIn_Returns503(t *testing.T) {
+	const token = "supersecrettoken1234567890abcdef"
+	ms := newTestMessageStore(t)
+	if _, err := ms.db.Exec(
+		`INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me)
+		 VALUES ('3AABCDEF01234567', '15551234567@s.whatsapp.net', '15551234567', 'hi', ?, 0)`,
+		time.Unix(1710000000, 0),
+	); err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+	handler := newRESTMux(newTestClient(&mockLIDStore{}), ms, 8080, token, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/mark-chat-read",
+		strings.NewReader(`{"chat_jid":"15551234567@s.whatsapp.net"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+
+	handler.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503 for unpaired client, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestMarkChatReadHandler_NoAuth_Returns401(t *testing.T) {
+	const token = "supersecrettoken1234567890abcdef"
+	handler := newRESTMux(newTestClient(&mockLIDStore{}), newTestMessageStore(t), 8080, token, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/mark-chat-read",
+		strings.NewReader(`{"chat_jid":"15551234567@s.whatsapp.net"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+
+	handler.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 without auth, got %d", resp.Code)
+	}
+}
+
+func TestLatestMessage(t *testing.T) {
+	ms := newTestMessageStore(t)
+	chat := "120363012345678901@g.us"
+	if _, err := ms.db.Exec(`
+		INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES
+			('older', ?, '15551234567', 'hi', ?, 0),
+			('newest', ?, '15557654321', 'yo', ?, 1),
+			('other-chat', '15550000000@s.whatsapp.net', '15550000000', 'x', ?, 0);
+	`, chat, time.Unix(1710000000, 0), chat, time.Unix(1710000005, 0), time.Unix(1710000009, 0)); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	id, sender, isFromMe, ts, found, err := ms.LatestMessage(chat)
+	if err != nil || !found {
+		t.Fatalf("LatestMessage: found=%v err=%v", found, err)
+	}
+	if id != "newest" || sender != "15557654321" || !isFromMe || !ts.Equal(time.Unix(1710000005, 0)) {
+		t.Fatalf("got id=%s sender=%s fromMe=%v ts=%v", id, sender, isFromMe, ts)
+	}
+
+	if _, _, _, _, found, err := ms.LatestMessage("15559999999@s.whatsapp.net"); err != nil || found {
+		t.Fatalf("empty chat: found=%v err=%v", found, err)
+	}
+}
+
 // TestResolveRecipientJID_ForMarkReadTargets locks the PN -> LID rewrite used
 // by /api/mark-read: MCP returns phone-form JIDs from messages.db, but
 // MarkRead must address migrated DMs (and group participants) by LID.

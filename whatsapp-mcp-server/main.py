@@ -43,6 +43,9 @@ from whatsapp import (
     list_messages as whatsapp_list_messages,
 )
 from whatsapp import (
+    mark_chat_read as whatsapp_mark_chat_read,
+)
+from whatsapp import (
     mark_messages_read as whatsapp_mark_messages_read,
 )
 from whatsapp import (
@@ -422,6 +425,24 @@ def mark_messages_read(
         A dictionary containing success status and a status message
     """
     success, status_message = whatsapp_mark_messages_read(message_ids, chat_jid, sender_jid, timestamp)
+    return {"success": success, "message": status_message}
+
+
+@mcp.tool()
+def mark_chat_read(chat_jid: str) -> dict[str, Any]:
+    """Mark a whole chat as read, like opening it on the phone or "Mark as read" in the chat list.
+
+    Clears the chat's unread state on the user's own devices (the phone's badge
+    included). It sends nothing to the other person: no message, no read receipt.
+    Use mark_messages_read instead to send read receipts.
+
+    Args:
+        chat_jid: JID of the chat, e.g. "123456789@s.whatsapp.net" or "123456789@g.us"
+
+    Returns:
+        A dictionary containing success status and a status message
+    """
+    success, status_message = whatsapp_mark_chat_read(chat_jid)
     return {"success": success, "message": status_message}
 
 

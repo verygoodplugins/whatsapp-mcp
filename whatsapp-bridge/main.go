@@ -29,7 +29,9 @@ import (
 	"bytes"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
@@ -777,6 +779,27 @@ func (store *MessageStore) UpdateChatEphemeralSettings(jid string, expiration ui
 		jid, expiration, settingTimestamp,
 	)
 	return err
+}
+
+// LatestMessage returns the newest stored message in chatJID, inbound or
+// outbound: the chat-list "mark as read" sync names the chat's last message.
+func (store *MessageStore) LatestMessage(chatJID string) (id, sender string, isFromMe bool, ts time.Time, found bool, err error) {
+	var raw any
+	err = store.db.QueryRow(
+		`SELECT id, sender, is_from_me, timestamp FROM messages WHERE chat_jid = ? ORDER BY timestamp DESC, id DESC LIMIT 1`,
+		chatJID,
+	).Scan(&id, &sender, &isFromMe, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, time.Time{}, false, nil
+	}
+	if err != nil {
+		return "", "", false, time.Time{}, false, err
+	}
+	ts = anchorTime(raw)
+	if ts.IsZero() {
+		return "", "", false, time.Time{}, false, fmt.Errorf("unparseable message timestamp %v", raw)
+	}
+	return id, sender, isFromMe, ts, true, nil
 }
 
 // MarkChatRead records that we read the chat up to readAt. The marker merges
@@ -2714,6 +2737,86 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 		}
 
 		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: true, Message: "Messages marked as read"})
+	}))
+
+	// Mark a whole chat read the way the phone's chat-list "Mark as read" does:
+	// an app-state sync to the account's own devices. Unlike /api/mark-read it
+	// sends no receipt, so nothing reaches the other person.
+	mux.HandleFunc("/api/mark-chat-read", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ChatJID string `json:"chat_jid"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ChatJID) == "" {
+			http.Error(w, "chat_jid is required", http.StatusBadRequest)
+			return
+		}
+		if _, err := types.ParseJID(req.ChatJID); err != nil || !strings.Contains(req.ChatJID, "@") {
+			http.Error(w, "Invalid chat_jid", http.StatusBadRequest)
+			return
+		}
+		msgID, sender, isFromMe, ts, found, err := messageStore.LatestMessage(req.ChatJID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !found {
+			http.Error(w, "no stored messages in this chat", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		// IsLoggedIn, not IsConnected: an unpaired bridge is connected while it
+		// shows a QR code, and has no device to sync from.
+		if !client.IsLoggedIn() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(SendMessageResponse{
+				Success: false,
+				Message: "WhatsApp client is not paired and connected. Please wait for reconnection.",
+			})
+			return
+		}
+
+		// Storage keeps phone JIDs; the account's devices address a migrated
+		// DM by its LID, as /api/mark-read does for receipts.
+		target, err := resolveRecipientJID(client, req.ChatJID)
+		if err != nil {
+			http.Error(w, "Invalid chat_jid", http.StatusBadRequest)
+			return
+		}
+		key := &waCommon.MessageKey{
+			RemoteJID: proto.String(target.String()),
+			FromMe:    proto.Bool(isFromMe),
+			ID:        proto.String(msgID),
+		}
+		// A group message's key names its sender by LID. The store keeps a
+		// phone user-part when the LID mapping is known and the raw LID
+		// user-part when it is not, so the two can't be told apart: with no
+		// known LID, send the timestamp alone rather than a guessed sender.
+		if target.Server == types.GroupServer && !isFromMe {
+			var lid types.JID
+			if sender != "" {
+				lid, _ = client.Store.LIDs.GetLIDForPN(r.Context(), types.NewJID(sender, types.DefaultUserServer))
+			}
+			if lid.IsEmpty() {
+				key = nil
+			} else {
+				key.Participant = proto.String(lid.String())
+			}
+		}
+		if err := client.SendAppState(r.Context(), appstate.BuildMarkChatAsRead(target, true, ts, key)); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if err := messageStore.MarkChatRead(req.ChatJID, ts); err != nil {
+			// Synced already; list_chats catches up when the phone echoes it.
+			fmt.Printf("Warning: failed to persist local read marker for %s: %v\n", req.ChatJID, err)
+		}
+		_ = json.NewEncoder(w).Encode(SendMessageResponse{Success: true, Message: "Chat marked as read"})
 	}))
 
 	// Handler for sending (or removing) emoji reactions

@@ -233,6 +233,21 @@ automatically.
 - "Mark those messages as read"
 - "Mark the last three messages from Alice in the team group as read"
 
+#### `mark_chat_read`
+
+Mark a whole chat as read on your own devices, the same as "Mark as read" in
+the phone's chat list. It clears the unread badge and sends no read receipt,
+so the other person sees nothing.
+
+**Parameters:**
+
+- `chat_jid` (required): JID of the chat (DM or group)
+
+**Natural Language Examples:**
+
+- "Mark my chat with Alice as read"
+- "Clear the unread badge on the team group"
+
 #### `send_reaction`
 
 Send (or remove) an emoji reaction to a message.
@@ -940,6 +955,7 @@ flowchart LR
         direction TB
         SEND["/api/send"]
         READ["/api/mark-read"]
+        CHATREAD["/api/mark-chat-read"]
         DOWN["/api/download"]
         REACT["/api/react"]
         TYPE["/api/typing"]
