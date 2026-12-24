@@ -632,10 +632,11 @@ def list_messages(
                         seen_ids.add(ctx_msg.id)
                         messages_with_context.append(ctx_msg)
 
-            return [msg_to_dict(msg) for msg in messages_with_context]
-
-        # Return messages without context
-        return [msg_to_dict(msg) for msg in result]
+            dicts = [msg_to_dict(msg) for msg in messages_with_context]
+        else:
+            dicts = [msg_to_dict(msg) for msg in result]
+        add_message_statuses(dicts)
+        return dicts
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
@@ -747,6 +748,238 @@ def get_message_context(message_id: str, before: int = 5, after: int = 5) -> Mes
     finally:
         if "conn" in locals():
             conn.close()
+
+
+_STAGES = ("sent", "delivered", "read", "played")
+_MAX_PER_RECIPIENT = 100
+_BATCH = 500
+
+
+def _tables_present(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    names = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('message_receipts', 'message_recipient_snapshots')"
+        )
+    }
+    return "message_receipts" in names, "message_recipient_snapshots" in names
+
+
+def _earliest(a: datetime | None, b: datetime | None) -> datetime | None:
+    if a is None or b is None:
+        return a or b
+    return min(a, b)
+
+
+def _parse_receipt_time(value: Any) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _resolve_lids_to_phones(jids: Any) -> dict[str, str]:
+    """Map each @lid JID in `jids` to its phone number with one whatsapp.db connection."""
+    lids = sorted({j.split("@")[0] for j in jids if j.endswith("@lid")})
+    if not lids or not os.path.exists(WHATSMEOW_DB_PATH):
+        return {}
+    phones: dict[str, str] = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(WHATSMEOW_DB_PATH)
+        for i in range(0, len(lids), _BATCH):
+            chunk = lids[i : i + _BATCH]
+            marks = ",".join("?" * len(chunk))
+            for lid, pn in conn.execute(f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks})", chunk):
+                if pn:
+                    phones.setdefault(lid, pn)
+    except sqlite3.Error:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+    return phones
+
+
+def _merge_receipt_rows(
+    rows: list[tuple[Any, ...]], phones: dict[str, str] | None = None
+) -> dict[str, list[datetime | None]]:
+    """Fold (recipient_jid, delivered, read, played) rows into one entry per person.
+
+    The same person can be recorded under their phone JID and their @lid; the
+    earliest non-null time per stage wins. `phones` maps LIDs to phone numbers
+    (see _resolve_lids_to_phones); resolved from the rows when omitted.
+    """
+    if phones is None:
+        phones = _resolve_lids_to_phones(r[0] for r in rows)
+    merged: dict[str, list[datetime | None]] = {}
+    for jid, *times in rows:
+        if jid.endswith("@lid"):
+            phone = phones.get(jid.split("@")[0])
+            if phone:
+                jid = f"{phone}@s.whatsapp.net"
+        parsed = [_parse_receipt_time(t) for t in times]
+        current = merged.setdefault(jid, [None, None, None])
+        for i, t in enumerate(parsed):
+            current[i] = _earliest(current[i], t)
+    return merged
+
+
+def _stage_of(times: list[datetime | None]) -> int:
+    """Index into _STAGES: the highest stage that has a time."""
+    for i in (3, 2, 1):
+        if times[i - 1] is not None:
+            return i
+    return 0
+
+
+def _overall_status(merged: dict[str, list[datetime | None]], is_group: bool) -> str:
+    if not merged:
+        return "sent"
+    stages = [_stage_of(t) for t in merged.values()]
+    if is_group:
+        return _STAGES[min(stages)]
+    return _STAGES[max(stages)]
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
+    """Delivery and read state of one of our own messages, from recorded receipts."""
+    conn = _connect_messages_db()
+    try:
+        row = conn.execute(
+            "SELECT is_from_me FROM messages WHERE id = ? AND chat_jid = ?",
+            (message_id, chat_jid),
+        ).fetchone()
+        if not row:
+            return {"error": f"Message {message_id} not found in chat {chat_jid}"}
+        if not row[0]:
+            return {
+                "message_id": message_id,
+                "chat_jid": chat_jid,
+                "from_me": False,
+                "status": None,
+                "note": "not sent by us; receipts are only tracked for our own messages",
+            }
+
+        has_receipts, has_snapshots = _tables_present(conn)
+        rows: list[tuple[Any, ...]] = []
+        if has_receipts:
+            rows = conn.execute(
+                "SELECT recipient_jid, delivered_at, read_at, played_at FROM message_receipts WHERE message_id = ?",
+                (message_id,),
+            ).fetchall()
+        has_snapshot = False
+        if has_snapshots:
+            has_snapshot = (
+                conn.execute("SELECT 1 FROM message_recipient_snapshots WHERE message_id = ?", (message_id,)).fetchone()
+                is not None
+            )
+    finally:
+        conn.close()
+
+    merged = _merge_receipt_rows(rows)
+    is_group = chat_jid.endswith("@g.us")
+    result: dict[str, Any] = {
+        "message_id": message_id,
+        "chat_jid": chat_jid,
+        "from_me": True,
+        "is_group": is_group,
+    }
+
+    if not is_group:
+        folded: list[datetime | None] = [None, None, None]
+        for times in merged.values():
+            folded = [_earliest(a, b) for a, b in zip(folded, times)]
+        result["status"] = _overall_status({"dm": folded} if merged else {}, False)
+        result["delivered_at"] = _iso(folded[0])
+        result["read_at"] = _iso(folded[1])
+        result["played_at"] = _iso(folded[2])
+        return result
+
+    stages = {jid: _stage_of(times) for jid, times in merged.items()}
+    kept = sorted(merged, key=lambda j: (stages[j], j.lower()))[:_MAX_PER_RECIPIENT]
+    entries = []
+    for jid in kept:
+        name = get_sender_name(jid)
+        latest = max((t for t in merged[jid] if t is not None), default=None)
+        entries.append(
+            {
+                "jid": jid,
+                "name": name if name != jid else None,
+                "status": _STAGES[stages[jid]],
+                "at": _iso(latest),
+            }
+        )
+    entries.sort(key=lambda e: (_STAGES.index(e["status"]), e["name"] is None, (e["name"] or e["jid"]).lower()))
+
+    result["status"] = _overall_status(merged, True) if has_snapshot or not merged else "unknown"
+    result["recipients"] = len(merged)
+    result["delivered"] = sum(1 for s in stages.values() if s >= 1)
+    result["read"] = sum(1 for s in stages.values() if s >= 2)
+    result["played"] = sum(1 for s in stages.values() if s >= 3)
+    result["recipients_complete"] = has_snapshot
+    result["per_recipient"] = entries
+    result["per_recipient_truncated"] = len(merged) > _MAX_PER_RECIPIENT
+    return result
+
+
+def add_message_statuses(items: list[dict[str, Any]]) -> None:
+    """Add "status" (and "status_incomplete") to our own messages in msg_to_dict output.
+
+    Best effort: any failure leaves the items untouched so listings never fail.
+    """
+    own = [m for m in items if m.get("is_from_me")]
+    if not own:
+        return
+    try:
+        conn = _connect_messages_db()
+        try:
+            has_receipts, has_snapshots = _tables_present(conn)
+            ids = sorted({m["id"] for m in own})
+            rows_by_id: dict[str, list[tuple[Any, ...]]] = {}
+            snapshotted: set[str] = set()
+            for i in range(0, len(ids), _BATCH):
+                chunk = ids[i : i + _BATCH]
+                marks = ",".join("?" * len(chunk))
+                if has_receipts:
+                    for mid, *rest in conn.execute(
+                        "SELECT message_id, recipient_jid, delivered_at, read_at, played_at "
+                        f"FROM message_receipts WHERE message_id IN ({marks})",
+                        chunk,
+                    ):
+                        rows_by_id.setdefault(mid, []).append(tuple(rest))
+                if has_snapshots:
+                    snapshotted.update(
+                        r[0]
+                        for r in conn.execute(
+                            f"SELECT message_id FROM message_recipient_snapshots WHERE message_id IN ({marks})",
+                            chunk,
+                        )
+                    )
+        finally:
+            conn.close()
+
+        phones = _resolve_lids_to_phones(r[0] for rows in rows_by_id.values() for r in rows)
+        statuses = []
+        for m in own:
+            is_group = m["chat_jid"].endswith("@g.us")
+            merged = _merge_receipt_rows(rows_by_id.get(m["id"], []), phones)
+            if not is_group and merged:
+                folded: list[datetime | None] = [None, None, None]
+                for times in merged.values():
+                    folded = [_earliest(a, b) for a, b in zip(folded, times)]
+                merged = {"dm": folded}
+            incomplete = is_group and m["id"] not in snapshotted
+            status = "unknown" if incomplete and merged else _overall_status(merged, is_group)
+            statuses.append((m, status, incomplete))
+    except (sqlite3.Error, FileNotFoundError, ValueError) as e:
+        print(f"Could not load message statuses: {e}")
+        return
+    for m, status, incomplete in statuses:
+        m["status"] = status
+        if incomplete:
+            m["status_incomplete"] = True
 
 
 def list_chats(
@@ -1164,11 +1397,11 @@ def send_message(
     quoted_sender_jid: str = "",
     quoted_content: str = "",
     mentions: list[str] | None = None,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, str | None]:
     try:
         # Validate input
         if not recipient:
-            return False, "Recipient must be provided"
+            return False, "Recipient must be provided", None
 
         url = f"{WHATSAPP_API_BASE_URL}/send"
         payload: dict[str, Any] = {
@@ -1187,19 +1420,19 @@ def send_message(
         # Check if the request was successful
         if response.status_code == 200:
             result = response.json()
-            return result.get("success", False), result.get("message", "Unknown response")
+            return result.get("success", False), result.get("message", "Unknown response"), result.get("message_id")
         else:
-            return False, f"Error: HTTP {response.status_code} - {response.text}"
+            return False, f"Error: HTTP {response.status_code} - {response.text}", None
 
     except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
+        return False, f"Request error: {str(e)}", None
     except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
+        return False, f"Error parsing response: {response.text}", None
     except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
+        return False, f"Unexpected error: {str(e)}", None
 
 
-def send_file(recipient: str, media_path: str, caption: str = "") -> tuple[bool, str]:
+def send_file(recipient: str, media_path: str, caption: str = "") -> tuple[bool, str, str | None]:
     """Send a media file (image, video, document) with an optional caption.
 
     The bridge populates the WA media-message Caption field from `message`, so
@@ -1209,13 +1442,13 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> tuple[bool,
     try:
         # Validate input
         if not recipient:
-            return False, "Recipient must be provided"
+            return False, "Recipient must be provided", None
 
         if not media_path:
-            return False, "Media path must be provided"
+            return False, "Media path must be provided", None
 
         if not os.path.isfile(media_path):
-            return False, f"Media file not found: {media_path}"
+            return False, f"Media file not found: {media_path}", None
 
         url = f"{WHATSAPP_API_BASE_URL}/send"
         payload = {"recipient": recipient, "media_path": media_path}
@@ -1227,29 +1460,29 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> tuple[bool,
         # Check if the request was successful
         if response.status_code == 200:
             result = response.json()
-            return result.get("success", False), result.get("message", "Unknown response")
+            return result.get("success", False), result.get("message", "Unknown response"), result.get("message_id")
         else:
-            return False, f"Error: HTTP {response.status_code} - {response.text}"
+            return False, f"Error: HTTP {response.status_code} - {response.text}", None
 
     except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
+        return False, f"Request error: {str(e)}", None
     except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
+        return False, f"Error parsing response: {response.text}", None
     except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
+        return False, f"Unexpected error: {str(e)}", None
 
 
-def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
+def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str, str | None]:
     try:
         # Validate input
         if not recipient:
-            return False, "Recipient must be provided"
+            return False, "Recipient must be provided", None
 
         if not media_path:
-            return False, "Media path must be provided"
+            return False, "Media path must be provided", None
 
         if not os.path.isfile(media_path):
-            return False, f"Media file not found: {media_path}"
+            return False, f"Media file not found: {media_path}", None
 
         converted_path: str | None = None
         if not media_path.endswith(".ogg"):
@@ -1257,7 +1490,7 @@ def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
                 media_path = audio.convert_to_opus_ogg_temp(media_path)
                 converted_path = media_path
             except Exception as e:
-                return False, f"Error converting file to opus ogg. You likely need to install ffmpeg: {str(e)}"
+                return False, f"Error converting file to opus ogg. You likely need to install ffmpeg: {str(e)}", None
 
         try:
             url = f"{WHATSAPP_API_BASE_URL}/send"
@@ -1268,9 +1501,9 @@ def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
             # Check if the request was successful
             if response.status_code == 200:
                 result = response.json()
-                return result.get("success", False), result.get("message", "Unknown response")
+                return result.get("success", False), result.get("message", "Unknown response"), result.get("message_id")
             else:
-                return False, f"Error: HTTP {response.status_code} - {response.text}"
+                return False, f"Error: HTTP {response.status_code} - {response.text}", None
         finally:
             # The converted file is a NamedTemporaryFile(delete=False); remove it
             # once the bridge has read it so every audio send doesn't leak an .ogg.
@@ -1281,11 +1514,11 @@ def send_audio_message(recipient: str, media_path: str) -> tuple[bool, str]:
                     pass
 
     except requests.RequestException as e:
-        return False, f"Request error: {str(e)}"
+        return False, f"Request error: {str(e)}", None
     except json.JSONDecodeError:
-        return False, f"Error parsing response: {response.text}"
+        return False, f"Error parsing response: {response.text}", None
     except Exception as e:
-        return False, f"Unexpected error: {str(e)}"
+        return False, f"Unexpected error: {str(e)}", None
 
 
 def send_reaction(

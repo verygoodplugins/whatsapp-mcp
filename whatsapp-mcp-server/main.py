@@ -13,6 +13,7 @@ from mcp_config import resolve_host, resolve_port, resolve_transport
 from parent_watchdog import install_stdio_parent_watchdog
 from whatsapp import (
     MESSAGES_DB_PATH,
+    add_message_statuses,
     msg_to_dict,
 )
 from whatsapp import (
@@ -32,6 +33,9 @@ from whatsapp import (
 )
 from whatsapp import (
     get_message_context as whatsapp_get_message_context,
+)
+from whatsapp import (
+    get_message_status as whatsapp_get_message_status,
 )
 from whatsapp import (
     get_sender_name as whatsapp_get_sender_name,
@@ -327,11 +331,34 @@ def get_message_context(message_id: str, before: int = 5, after: int = 5) -> dic
         after: Number of messages to include after the target message (default 5)
     """
     context = whatsapp_get_message_context(message_id, before, after)
-    return {
-        "message": msg_to_dict(context.message),
-        "before": [msg_to_dict(message) for message in context.before],
-        "after": [msg_to_dict(message) for message in context.after],
-    }
+    message = msg_to_dict(context.message)
+    before_dicts = [msg_to_dict(m) for m in context.before]
+    after_dicts = [msg_to_dict(m) for m in context.after]
+    add_message_statuses([message, *before_dicts, *after_dicts])
+    return {"message": message, "before": before_dicts, "after": after_dicts}
+
+
+@mcp.tool()
+def get_message_status(message_id: str, chat_jid: str) -> dict[str, Any]:
+    """Check whether a message we sent was delivered, read or played.
+
+    Status is "sent", "delivered", "read", "played" or "unknown". Direct chats return the
+    status with delivered_at, read_at and played_at times. Groups return the
+    lowest status across recipients, or "unknown" when receipts exist but the
+    group member list was not recorded (recipients_complete is false), since
+    the silent members cannot be counted. Groups also return counts (recipients, delivered, read,
+    played) and a per_recipient list (capped at 100).
+
+    Limits: receipts are only recorded from the time the bridge was updated to
+    track them, so older messages stay "sent". Read receipts depend on the
+    recipient's privacy settings, so "delivered" may mean read but unreported.
+    Group counts may be incomplete when recipients_complete is false.
+
+    Args:
+        message_id: The message ID (returned by the send tools, or shown in list_messages)
+        chat_jid: The JID of the chat containing the message
+    """
+    return whatsapp_get_message_status(message_id, chat_jid)
 
 
 @mcp.tool()
@@ -361,17 +388,18 @@ def send_message(
                   mention won't render on recipients' devices. Only meaningful in groups.
 
     Returns:
-        A dictionary containing success status and a status message
+        A dictionary with success, a status message and message_id (null on failure
+        or an older bridge); pass message_id to get_message_status to track delivery
     """
     # Validate input
     if not recipient:
         return {"success": False, "message": "Recipient must be provided"}
 
     # Call the whatsapp_send_message function with the unified recipient parameter
-    success, status_message = whatsapp_send_message(
+    success, status_message, message_id = whatsapp_send_message(
         recipient, message, quoted_message_id, quoted_sender_jid, quoted_content, mentions
     )
-    return {"success": success, "message": status_message}
+    return {"success": success, "message": status_message, "message_id": message_id}
 
 
 @mcp.tool()
@@ -441,12 +469,13 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> dict[str, A
                  bare attachment.
 
     Returns:
-        A dictionary containing success status and a status message
+        A dictionary with success, a status message and message_id (null on failure
+        or an older bridge); pass message_id to get_message_status to track delivery
     """
 
     # Call the whatsapp_send_file function
-    success, status_message = whatsapp_send_file(recipient, media_path, caption)
-    return {"success": success, "message": status_message}
+    success, status_message, message_id = whatsapp_send_file(recipient, media_path, caption)
+    return {"success": success, "message": status_message, "message_id": message_id}
 
 
 @mcp.tool()
@@ -459,10 +488,11 @@ def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
         media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)
 
     Returns:
-        A dictionary containing success status and a status message
+        A dictionary with success, a status message and message_id (null on failure
+        or an older bridge); pass message_id to get_message_status to track delivery
     """
-    success, status_message = whatsapp_audio_voice_message(recipient, media_path)
-    return {"success": success, "message": status_message}
+    success, status_message, message_id = whatsapp_audio_voice_message(recipient, media_path)
+    return {"success": success, "message": status_message, "message_id": message_id}
 
 
 @mcp.tool()

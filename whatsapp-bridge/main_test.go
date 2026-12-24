@@ -125,6 +125,21 @@ func newTestMessageStore(t *testing.T) *MessageStore {
 			reason TEXT,
 			PRIMARY KEY (call_id, chat_jid)
 		);
+		CREATE TABLE message_receipts (
+			message_id TEXT NOT NULL,
+			chat_jid TEXT NOT NULL,
+			recipient_jid TEXT NOT NULL,
+			delivered_at TIMESTAMP,
+			read_at TIMESTAMP,
+			played_at TIMESTAMP,
+			PRIMARY KEY (message_id, recipient_jid)
+		);
+		CREATE TABLE message_recipient_snapshots (
+			message_id TEXT PRIMARY KEY,
+			chat_jid TEXT NOT NULL,
+			recorded_at TIMESTAMP NOT NULL,
+			member_count INTEGER NOT NULL
+		);
 	`)
 	if err != nil {
 		t.Fatalf("failed to create tables: %v", err)
