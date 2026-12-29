@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0](https://github.com/verygoodplugins/whatsapp-mcp/compare/v0.8.0...v0.9.0) (2026-12-29)
+
+
+### Features
+
+* **mcp:** expose attachment filenames in message results ([#371](https://github.com/verygoodplugins/whatsapp-mcp/issues/371)) ([ee59527](https://github.com/verygoodplugins/whatsapp-mcp/commit/ee59527583ff8fb5ebf0f07a05de7f668243cc81))
+* **mcp:** return a signed download URL from download_media ([#312](https://github.com/verygoodplugins/whatsapp-mcp/issues/312)) ([8cd204e](https://github.com/verygoodplugins/whatsapp-mcp/commit/8cd204e55778269a8f8c33161a4e8e64a3c87ec9))
+
+
+### Bug Fixes
+
+* **bridge:** capture business template documents and allow history backfill from newest ([#367](https://github.com/verygoodplugins/whatsapp-mcp/issues/367)) ([e18aff8](https://github.com/verygoodplugins/whatsapp-mcp/commit/e18aff861872bf15944b13c5984e354c3fa14323))
+* **bridge:** create the SQLite databases owner-only ([#368](https://github.com/verygoodplugins/whatsapp-mcp/issues/368)) ([71cd8aa](https://github.com/verygoodplugins/whatsapp-mcp/commit/71cd8aa94779f96fb6690e6ce0aa2197e19b582b))
+* **bridge:** fail the send when a mention cannot be parsed ([#372](https://github.com/verygoodplugins/whatsapp-mcp/issues/372)) ([799be39](https://github.com/verygoodplugins/whatsapp-mcp/commit/799be399bc05f18ab4e096f676c973845a4d5d19))
+* **bridge:** preserve complete media metadata on partial history replay ([#375](https://github.com/verygoodplugins/whatsapp-mcp/issues/375)) ([bd11881](https://github.com/verygoodplugins/whatsapp-mcp/commit/bd11881975d59bc2fa1d86cdce29b3b0f20d42c2))
+
+
+### Documentation
+
+* **mcp:** shorten tool descriptions and guide contributors on reuse ([#373](https://github.com/verygoodplugins/whatsapp-mcp/issues/373)) ([29903a5](https://github.com/verygoodplugins/whatsapp-mcp/commit/29903a5a313216ca1e9dfe1ad1e4ca35d439739c))
+
 ## [0.8.0](https://github.com/verygoodplugins/whatsapp-mcp/compare/v0.7.0...v0.8.0) (2026-12-24)
 
 
