@@ -870,7 +870,13 @@ handler and land in `messages.db` — typically within a few seconds.
 | --------- | -------- | ------------------------------------------------------ |
 | `chat_jid` | yes | Chat to backfill (`...@s.whatsapp.net` or `...@g.us`) |
 | `count` | no | Messages to request; default `50`, capped at `500` |
-| `from_newest` | no | Anchor on the **newest** stored message instead, so already-stored messages are re-delivered (e.g. to backfill attachments an older bridge version didn't capture) |
+| `from_newest` | no | Request messages immediately before the newest stored message to recover missing attachments. The anchor itself is excluded. |
+
+To backfill an attachment on the newest message, wait until the chat has a
+newer stored message. If the phone sends incomplete download details for an
+attachment the bridge already knows how to fetch, the bridge keeps the existing
+details. A complete replay can fill in or refresh them. This cannot recover
+expired media or restore missing details the phone never returns.
 
 Caveats:
 
