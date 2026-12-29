@@ -1510,16 +1510,16 @@ func resolveRecipientJID(client *whatsmeow.Client, recipient string) (types.JID,
 // resolveMentionJIDs maps mention entries (phone numbers or JIDs) to the JID
 // strings WhatsApp expects in ContextInfo.MentionedJID. Phone-number entries
 // contribute both the phone JID and, when known, its LID form so the mention
-// renders regardless of the group's addressing mode.
-func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
+// renders regardless of the group's addressing mode. An entry that does not
+// parse fails the whole list, so a requested mention is never silently dropped.
+func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) ([]string, error) {
 	var resolved []string
 	for _, mention := range mentions {
 		var jid types.JID
 		if strings.Contains(mention, "@") {
 			parsed, err := types.ParseJID(mention)
 			if err != nil {
-				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", mention, err)
-				continue
+				return nil, fmt.Errorf("Error parsing mention %q: %v", mention, err)
 			}
 			jid = parsed
 		} else {
@@ -1532,7 +1532,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 			}
 		}
 	}
-	return resolved
+	return resolved, nil
 }
 
 // Function to send a WhatsApp message
@@ -1541,10 +1541,12 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		return false, "Not connected to WhatsApp"
 	}
 
-	mentionedJIDs := resolveMentionJIDs(client, mentions)
+	mentionedJIDs, err := resolveMentionJIDs(client, mentions)
+	if err != nil {
+		return false, err.Error()
+	}
 
 	var settingsLookupJID types.JID
-	var err error
 
 	if strings.Contains(recipient, "@") {
 		settingsLookupJID, err = types.ParseJID(recipient)

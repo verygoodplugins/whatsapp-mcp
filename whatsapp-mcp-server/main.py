@@ -276,9 +276,9 @@ def send_message(
     mentions: list[str] | None = None,
 ) -> dict[str, Any]:
     """Send WhatsApp text to a JID or phone number with country code (digits only). Groups require a JID.
-    Reply with quoted_message_id and optionally plain text in quoted_content. Group replies
-    require the author's full quoted_sender_jid. For group mentions, include each phone number
-    or JID in mentions and the matching @<number> in the text."""
+    Reply with quoted_message_id and optionally plain text in quoted_content. Group replies require
+    the author's full quoted_sender_jid. For group mentions, include each phone number or JID in
+    mentions and the matching @<number> in the text. An unparseable mention JID cancels the send."""
     # Validate input
     if not recipient:
         return {"success": False, "message": "Recipient must be provided"}
