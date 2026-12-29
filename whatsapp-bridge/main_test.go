@@ -3257,11 +3257,6 @@ func TestResolveMentionJIDs(t *testing.T) {
 			[]string{phoneLID.String()},
 		},
 		{
-			"unparseable entry skipped",
-			[]string{"1.2.3@s.whatsapp.net", "12025551234"},
-			[]string{phonePN.String(), phoneLID.String()},
-		},
-		{
 			"empty input yields nil",
 			nil,
 			nil,
@@ -3270,7 +3265,10 @@ func TestResolveMentionJIDs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveMentionJIDs(client, tc.mentions)
+			got, err := resolveMentionJIDs(client, tc.mentions)
+			if err != nil {
+				t.Fatalf("resolveMentionJIDs(%v) error: %v", tc.mentions, err)
+			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("resolveMentionJIDs(%v) = %v, want %v", tc.mentions, got, tc.want)
 			}
@@ -3280,6 +3278,41 @@ func TestResolveMentionJIDs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestResolveMentionJIDs_UnparseableEntry verifies that one bad entry fails the
+// whole list, even next to a valid one, and that the error names it.
+func TestResolveMentionJIDs_UnparseableEntry(t *testing.T) {
+	got, err := resolveMentionJIDs(newTestClient(&mockLIDStore{}), []string{"12025551234", "1.2.3@s.whatsapp.net"})
+	if err == nil {
+		t.Fatalf("resolveMentionJIDs = %v, nil; want an error", got)
+	}
+	if !strings.Contains(err.Error(), `"1.2.3@s.whatsapp.net"`) {
+		t.Errorf("error %q does not name the bad mention", err)
+	}
+}
+
+// TestSendHandler_UnpairedWithMention_ReportsNotConnected verifies that a
+// bridge that is not paired yet, whose device has no LID store, answers a send
+// with a mention instead of panicking on the lookup.
+func TestSendHandler_UnpairedWithMention_ReportsNotConnected(t *testing.T) {
+	const token = "supersecrettoken1234567890abcdef"
+	handler := newRESTMux(newTestClient(nil), newTestMessageStore(t), 8080, token, nil)
+
+	body := `{"recipient":"123456789@g.us","message":"hi @12025551234","mentions":["12025551234"]}`
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/send", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+
+	var got SendMessageResponse
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Success || got.Message != "Not connected to WhatsApp" {
+		t.Errorf("response = %+v, want the not-connected answer", got)
 	}
 }
 

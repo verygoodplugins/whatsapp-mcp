@@ -358,7 +358,8 @@ def send_message(
         mentions: Users to @-mention, as phone numbers with country code but no + (e.g.
                   ["420601234567"]) or JIDs. For each entry the message text must contain
                   a matching "@<number>" token (e.g. "hi @420601234567"), otherwise the
-                  mention won't render on recipients' devices. Only meaningful in groups.
+                  mention won't render on recipients' devices. A JID that cannot be parsed
+                  fails the send. Only meaningful in groups.
 
     Returns:
         A dictionary containing success status and a status message
