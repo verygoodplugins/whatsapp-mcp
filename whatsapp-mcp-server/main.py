@@ -2,11 +2,15 @@ import os
 import signal
 import sys
 import tempfile
+from pathlib import Path
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import FileResponse, PlainTextResponse, Response
 
+import media_links
 import media_preview
 import transcription
 from mcp_config import resolve_host, resolve_port, resolve_transport
@@ -64,6 +68,8 @@ from whatsapp import (
 # Initialize FastMCP server. Env-var handling is deferred to the __main__ block
 # so importing this module never parses env vars or exits the process.
 mcp = FastMCP("whatsapp")
+# Imported ASGI apps can serve HTTP without setting the CLI transport variable.
+transport: str | None = None
 
 PreviewDimension = Annotated[
     int,
@@ -333,13 +339,34 @@ def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
 
 @mcp.tool()
 def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
-    """Download a WhatsApp attachment and return its local file path. For an inline preview use view_media."""
+    """Download a WhatsApp attachment to the server and return its local path. For an inline preview, use view_media.
+    On HTTP or SSE, a configured server also returns a link that expires within an hour or on restart.
+    Keep it private. Anyone with the link and access to the server can download the attachment."""
     file_path = whatsapp_download_media(message_id, chat_jid)
 
-    if file_path:
-        return {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
-    else:
+    if not file_path:
         return {"success": False, "message": "Failed to download media"}
+    result = {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
+    if transport == "stdio":
+        return result
+    url = media_links.signed_url(file_path, Path(MESSAGES_DB_PATH).parent)
+    if url:
+        result["url"] = url
+    return result
+
+
+@mcp.custom_route(media_links.ROUTE_PREFIX + "{path:path}", methods=["GET"])
+async def media_file(request: Request) -> Response:
+    """Serve a file named by a signed URL from download_media (http/sse transports only)."""
+    target = media_links.resolve(
+        request.path_params["path"],
+        request.query_params.get("expires", ""),
+        request.query_params.get("sig", ""),
+        Path(MESSAGES_DB_PATH).parent,
+    )
+    if target is None:
+        return PlainTextResponse("Not found", status_code=404)
+    return FileResponse(target, filename=target.name, headers={"Cache-Control": "private, no-store"})
 
 
 @mcp.tool()
