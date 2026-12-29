@@ -307,13 +307,20 @@ Converted audio is sent through the same media-path confinement as
 #### `download_media`
 
 Download media from a received message. Returns the **local file path**, which
-only helps a client that can read the filesystem — use `view_media` otherwise.
+is useful to clients with filesystem access. For image previews, use `view_media`.
 
 When the server runs over `http`/`sse` and `WHATSAPP_MEDIA_BASE_URL` is set, the
 result also has a `url`: a signed link to the same file, served by this server
 at `/media/…`, so a client on another machine can fetch any media type (PDFs,
 spreadsheets, archives) with plain HTTP. Each link names one file and expires
 after an hour or when the server restarts.
+
+Set the base to the external HTTPS URL of the MCP server, without the
+`/mcp` or `/sse` endpoint. Forward `/media/` under that base to the same
+server process, preserving the query string. The MCP server must see the
+bridge download at the same path under the directory containing
+`WHATSAPP_DB_PATH`. Keep links private. Anyone with a link and access to
+the server can fetch the file. Avoid recording full URLs in access logs.
 
 **Parameters:**
 

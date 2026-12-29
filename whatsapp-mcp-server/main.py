@@ -68,6 +68,8 @@ from whatsapp import (
 # Initialize FastMCP server. Env-var handling is deferred to the __main__ block
 # so importing this module never parses env vars or exits the process.
 mcp = FastMCP("whatsapp")
+# Imported ASGI apps can serve HTTP without setting the CLI transport variable.
+transport: str | None = None
 
 PreviewDimension = Annotated[
     int,
@@ -490,6 +492,8 @@ def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
     if not file_path:
         return {"success": False, "message": "Failed to download media"}
     result = {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
+    if transport == "stdio":
+        return result
     url = media_links.signed_url(file_path, Path(MESSAGES_DB_PATH).parent)
     if url:
         result["url"] = url
@@ -507,7 +511,7 @@ async def media_file(request: Request) -> Response:
     )
     if target is None:
         return PlainTextResponse("Not found", status_code=404)
-    return FileResponse(target, filename=target.name)
+    return FileResponse(target, filename=target.name, headers={"Cache-Control": "private, no-store"})
 
 
 @mcp.tool()
