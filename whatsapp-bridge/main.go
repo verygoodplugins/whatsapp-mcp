@@ -927,6 +927,10 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 		qmid = quotedMessageId
 	}
 
+	// Keep the URL, key, hashes and length together. Mixing fields from two
+	// deliveries can make the file impossible to download. Pick the stored
+	// set only when a replay is incomplete, atomically with the other updates.
+	incomplete := !hasCompleteMediaInfo(url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
 	_, err := store.db.Exec(
 		`INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id)
@@ -941,15 +945,19 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 			END,
 			timestamp = excluded.timestamp,
 			is_from_me = excluded.is_from_me,
-			media_type = excluded.media_type,
-			filename = excluded.filename,
-			url = excluded.url,
-			media_key = excluded.media_key,
-			file_sha256 = excluded.file_sha256,
-			file_enc_sha256 = excluded.file_enc_sha256,
-			file_length = excluded.file_length,
+			(media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) = (
+				SELECT messages.media_type, messages.filename, messages.url, messages.media_key,
+					messages.file_sha256, messages.file_enc_sha256, messages.file_length
+				WHERE ? AND messages.media_type != '' AND messages.url != ''
+					AND length(messages.media_key) > 0 AND length(messages.file_sha256) > 0
+					AND length(messages.file_enc_sha256) > 0 AND messages.file_length > 0
+				UNION ALL
+				SELECT excluded.media_type, excluded.filename, excluded.url, excluded.media_key,
+					excluded.file_sha256, excluded.file_enc_sha256, excluded.file_length
+				LIMIT 1
+			),
 			quoted_message_id = COALESCE(excluded.quoted_message_id, messages.quoted_message_id)`,
-		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, qmid,
+		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, qmid, incomplete,
 	)
 	return err
 }
