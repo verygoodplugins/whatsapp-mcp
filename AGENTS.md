@@ -41,6 +41,17 @@ Before writing code, check [`ROADMAP.md`](./ROADMAP.md). Anything in "out of sco
 
 If unsure whether something is in scope, **open an issue first**. Do not open a PR larger than ~300 LOC without prior discussion.
 
+## MCP tool design
+
+Before adding a tool, check the registered tools in `whatsapp-mcp-server/main.py`.
+Prefer a filter or option on the closest tool when the action is the same.
+For a new tool, explain in the issue and PR which user request the existing tools
+cannot handle cleanly. Keep local reads separate from actions that contact the phone.
+
+FastMCP publishes the docstring to clients. Say when to use the tool, what the
+schema leaves out and what side effects to expect. Keep examples and field lists
+in the README. See [Contributing](./CONTRIBUTING.md#designing-mcp-tools) for examples and the size check.
+
 ## PR rules
 
 1. **One concern per PR.** A PR titled "feat: X and also fix Y and refactor Z" gets sent back. Split it.

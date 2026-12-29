@@ -53,7 +53,9 @@ body:
     id: alternatives
     attributes:
       label: Alternatives considered
-      description: Other ways to solve the underlying problem (e.g. existing tools, downstream forks, manual workarounds).
+      description: >-
+        What have you tried? If proposing a new MCP tool, which existing tool comes
+        closest, and why wouldn't a filter or option on it work?
 
   - type: checkboxes
     id: checks
