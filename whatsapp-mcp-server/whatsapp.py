@@ -1019,7 +1019,8 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
                 m.is_from_me,
                 c.jid,
                 m.id,
-                m.media_type
+                m.media_type,
+                m.filename
             FROM messages m
             JOIN chats c ON m.chat_jid = c.jid
             WHERE m.sender IN ({placeholders}) OR c.jid = ?
@@ -1043,6 +1044,7 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
             chat_jid=msg_data[5],
             id=msg_data[6],
             media_type=msg_data[7],
+            filename=msg_data[8],
         )
 
         return msg_to_dict(message)

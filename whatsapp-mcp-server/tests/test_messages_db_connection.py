@@ -123,3 +123,7 @@ def test_attachment_names_in_list_and_context(tmp_path, monkeypatch):
 
     assert main.get_message_context("doc")["message"]["filename"] == "Rechnung №1.pdf"
     assert main.get_message_context("reaction")["before"][0]["filename"] == "Rechnung №1.pdf"
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE messages SET timestamp = '2026-01-02 10:00:00' WHERE id = 'doc'")
+    assert whatsapp.get_last_interaction("123@g.us")["filename"] == "Rechnung №1.pdf"
