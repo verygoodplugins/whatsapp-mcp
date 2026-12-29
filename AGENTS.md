@@ -41,6 +41,17 @@ Before writing code, check [`ROADMAP.md`](./ROADMAP.md). Anything in "out of sco
 
 If unsure whether something is in scope, **open an issue first**. Do not open a PR larger than ~300 LOC without prior discussion.
 
+## MCP tool design
+
+Before adding a tool, check the registered tools in `whatsapp-mcp-server/main.py`.
+Prefer a filter or option on the closest tool when the action is the same.
+For a new tool, explain in the issue and PR which user request the existing tools
+cannot handle cleanly. Keep local reads separate from actions that contact the phone.
+
+FastMCP publishes the docstring to clients. Say when to use the tool, what the
+schema leaves out and what side effects to expect. Keep examples and field lists
+in the README. See [Contributing](./CONTRIBUTING.md#designing-mcp-tools) for examples and the size check.
+
 ## PR rules
 
 1. **One concern per PR.** A PR titled "feat: X and also fix Y and refactor Z" gets sent back. Split it.
@@ -90,6 +101,7 @@ For PR creation, hosted review, CI, and merge readiness, use the installed `baby
 | `WHATSAPP_MCP_TRANSPORT` | `stdio` | MCP transport to serve clients: `stdio`, `http`, or `sse` |
 | `WHATSAPP_MCP_HOST` | `127.0.0.1` | Bind address for the `http`/`sse` transports |
 | `WHATSAPP_MCP_PORT` | `8000` | Port for the `http`/`sse` transports |
+| `WHATSAPP_MEDIA_BASE_URL` | unset | Public URL of this server; when set, `download_media` adds a signed, expiring `url` served at `<base>/media/…` (`http`/`sse` only) |
 | `WEBHOOK_URL` | `http://localhost:8769/whatsapp/webhook` | Outgoing webhook for incoming messages (empty falls back to this default) |
 | `WEBHOOK_ENABLED` | `true` | Set to `false` to disable outbound webhooks entirely |
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA` | `true` | Automatically download incoming media, including webhook image bytes. `false` keeps webhook metadata/text without `mediaBase64` and leaves downloads to `/api/download` (`download_media`); delayed downloads may fail after media expires. Status messages are stored but never auto-downloaded or forwarded |

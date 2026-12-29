@@ -2,11 +2,15 @@ import os
 import signal
 import sys
 import tempfile
+from pathlib import Path
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import FileResponse, PlainTextResponse, Response
 
+import media_links
 import media_preview
 import transcription
 from mcp_config import resolve_host, resolve_port, resolve_transport
@@ -65,6 +69,8 @@ from whatsapp import (
 # Initialize FastMCP server. Env-var handling is deferred to the __main__ block
 # so importing this module never parses env vars or exits the process.
 mcp = FastMCP("whatsapp")
+# Imported ASGI apps can serve HTTP without setting the CLI transport variable.
+transport: str | None = None
 
 PreviewDimension = Annotated[
     int,
@@ -79,11 +85,7 @@ PreviewDimension = Annotated[
 
 @mcp.tool()
 def search_contacts(query: str) -> list[dict[str, Any]]:
-    """Search WhatsApp contacts by name or phone number.
-
-    Args:
-        query: Search term to match against contact names or phone numbers
-    """
+    """Find WhatsApp contacts by partial name or phone number and return their JIDs."""
     contacts = whatsapp_search_contacts(query)
     return contacts
 
@@ -94,22 +96,8 @@ def get_contact(
     phone_number: str | None = None,
     phone: str | None = None,
 ) -> dict[str, Any]:
-    """Look up a WhatsApp contact by phone number, LID, or full JID.
-
-    Automatically detects the identifier type and queries appropriately.
-
-    Args:
-        identifier: Phone number, LID, or full JID. Examples:
-                    - "12025551234" (phone number)
-                    - "35047067385985" (LID - numeric)
-                    - "12025551234@s.whatsapp.net" (phone JID)
-                    - "184125298348272@lid" (LID JID)
-        phone_number: Backward-compatible alias for `identifier`.
-        phone: Backward-compatible alias for `identifier` (matches README parameter name).
-
-    Returns:
-        Dictionary with jid, name, display_name, is_lid, and resolved status
-    """
+    """Resolve one WhatsApp contact by phone number, LID or full JID. Supply identifier
+    (aliases phone_number and phone). Bare digits try phone first. Check resolved before trusting the name."""
     if identifier is None:
         identifier = phone_number
     if identifier is None:
@@ -193,23 +181,10 @@ def list_messages(
     context_after: int = 1,
     sort_by: str = "newest",
 ) -> list[dict[str, Any]]:
-    """Get WhatsApp messages matching specified criteria with optional context.
-
-    Each message includes sender_display showing "Name (phone)" for easy identification.
-
-    Args:
-        after: ISO-8601 date string (e.g., "2026-01-01" or "2026-01-01T09:00:00")
-        before: ISO-8601 date string (e.g., "2026-01-09" or "2026-01-09T18:00:00")
-        sender_phone_number: Phone number to filter by sender (e.g., "12025551234")
-        chat_jid: Chat JID to filter by (e.g., "12025551234@s.whatsapp.net" or group JID)
-        query: Search term to filter messages by content
-        limit: Max messages to return (default 50, max 500)
-        page: Page number for pagination (default 0)
-        include_context: Include surrounding messages for context (default True)
-        context_before: Messages to include before each match (default 1)
-        context_after: Messages to include after each match (default 1)
-        sort_by: "newest" (default, most recent first) or "oldest" (chronological)
-    """
+    """Search stored WhatsApp messages by text, sender, chat or ISO-8601 dates.
+    Use the stored timestamp offset. Offsets aren't normalized. Sort by "newest" or "oldest".
+    The limit caps matches at 500. Context can exceed it and fall outside filters. Set include_context=false
+    for matches only. Check filename for attachments. The query searches message text only."""
     # Cap limit at 500 to prevent excessive queries
     limit = max(1, min(limit, 500))
     page = max(0, page)
@@ -237,23 +212,8 @@ def list_chats(
     include_last_message: bool = True,
     sort_by: str = "last_active",
 ) -> list[dict[str, Any]]:
-    """Get WhatsApp chats matching specified criteria.
-
-    Args:
-        query: Search term to filter chats by name or JID
-        limit: Max chats to return (default 50, max 200)
-        page: Page number for pagination (default 0)
-        include_last_message: Include the last message in each chat (default True)
-        sort_by: "last_active" (default, most recent first) or "name" (alphabetical)
-
-    Returns:
-        Chat dictionaries with jid, name, is_group, last_message_time, last_message,
-        last_sender, last_is_from_me, last_read_time and unread. `last_read_time` is
-        how far the chat has been read on any device (null if never reported); `unread`
-        is true when the last message is inbound and newer than that marker, so chats
-        already read on the phone are not reported as unread. Numeric fallback names
-        are resolved from local contacts when possible, even while the bridge is offline.
-    """
+    """Find WhatsApp chats by name or JID. Sort by "last_active" or "name" (max 200 per page).
+    Returns JIDs and unread status. Without a synced read marker, an inbound last message counts as unread."""
     # Cap limit at 200 to prevent excessive queries
     limit = max(1, min(limit, 200))
     page = max(0, page)
@@ -265,39 +225,22 @@ def list_chats(
 
 @mcp.tool()
 def get_chat(chat_jid: str, include_last_message: bool = True) -> dict[str, Any]:
-    """Get WhatsApp chat metadata by JID.
-
-    Args:
-        chat_jid: The JID of the chat to retrieve
-        include_last_message: Whether to include the last message (default True)
-
-    Returns:
-        Chat dictionary — same shape as list_chats, including last_read_time and unread.
-    """
+    """Get one WhatsApp chat by exact JID, including unread status and optionally its latest message."""
     chat = whatsapp_get_chat(chat_jid, include_last_message)
     return chat
 
 
 @mcp.tool()
 def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any]:
-    """Get WhatsApp chat metadata by sender phone number.
-
-    Args:
-        sender_phone_number: The phone number to search for
-    """
+    """Find a one-to-one WhatsApp chat by phone number. Use get_chat if you have the chat JID."""
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number)
     return chat
 
 
 @mcp.tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str, Any]]:
-    """Get all WhatsApp chats involving the contact.
-
-    Args:
-        jid: The contact's JID to search for
-        limit: Maximum number of chats to return (default 20)
-        page: Page number for pagination (default 0)
-    """
+    """Use a contact's full JID to list their direct chat and chats where they sent messages.
+    Most recent first, up to 200 per page."""
     limit = max(1, min(limit, 200))
     page = max(0, page)
     chats = whatsapp_get_contact_chats(jid, limit, page)
@@ -306,27 +249,16 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str
 
 @mcp.tool()
 def get_last_interaction(jid: str) -> dict[str, Any]:
-    """Get most recent WhatsApp message involving the contact.
-
-    Args:
-        jid: The JID of the contact to search for
-
-    Returns:
-        Message dictionary with id, timestamp, sender, content, etc. or empty dict if not found.
-    """
+    """Use a contact's full JID to find the latest message in their direct chat or sent by them
+    in another chat. Returns an empty object if none was found."""
     message = whatsapp_get_last_interaction(jid)
     return message if message else {}
 
 
 @mcp.tool()
 def get_message_context(message_id: str, before: int = 5, after: int = 5) -> dict[str, Any]:
-    """Get context around a specific WhatsApp message.
-
-    Args:
-        message_id: The ID of the message to get context for
-        before: Number of messages to include before the target message (default 5)
-        after: Number of messages to include after the target message (default 5)
-    """
+    """Read a stored WhatsApp message by ID with nearby messages in its chat.
+    Each includes the attachment filename when available."""
     context = whatsapp_get_message_context(message_id, before, after)
     return {
         "message": msg_to_dict(context.message),
@@ -344,26 +276,10 @@ def send_message(
     quoted_content: str = "",
     mentions: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Send a WhatsApp message to a person or group. For group chats use the JID.
-
-    Args:
-        recipient: The recipient - either a phone number with country code but no + or other symbols,
-                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
-        message: The message text to send
-        quoted_message_id: ID of the message to reply to (optional). When set, the sent
-                           message will appear as a quoted reply in WhatsApp.
-        quoted_sender_jid: Full JID of the author of the quoted message. Required for
-                           group replies so WhatsApp renders the correct attribution.
-        quoted_content: Text content of the quoted message, used for the reply preview.
-                        Only plain text is supported; media previews are not included.
-        mentions: Users to @-mention, as phone numbers with country code but no + (e.g.
-                  ["420601234567"]) or JIDs. For each entry the message text must contain
-                  a matching "@<number>" token (e.g. "hi @420601234567"), otherwise the
-                  mention won't render on recipients' devices. Only meaningful in groups.
-
-    Returns:
-        A dictionary containing success status and a status message
-    """
+    """Send WhatsApp text to a JID or phone number with country code (digits only). Groups require a JID.
+    Reply with quoted_message_id and optionally plain text in quoted_content. Group replies require
+    the author's full quoted_sender_jid. For group mentions, include each phone number or JID in
+    mentions and the matching @<number> in the text. An unparseable mention JID cancels the send."""
     # Validate input
     if not recipient:
         return {"success": False, "message": "Recipient must be provided"}
@@ -383,20 +299,8 @@ def send_reaction(
     from_me: bool = False,
     sender_jid: str = "",
 ) -> dict[str, Any]:
-    """Send (or remove) a reaction to a WhatsApp message.
-
-    Args:
-        recipient: The chat JID the message belongs to (e.g., "12025551234@s.whatsapp.net"
-                   or a group JID like "123456789@g.us")
-        message_id: The ID of the message to react to
-        emoji: The reaction emoji (e.g., "👍"). Pass an empty string to remove the reaction.
-        from_me: Whether the original message was sent by the current user (default False)
-        sender_jid: JID of the original message sender — required for group messages when
-                    from_me is False so the bridge can build the correct WhatsApp key
-
-    Returns:
-        A dictionary containing success status and a status message
-    """
+    """React to a WhatsApp message. Set recipient to the chat JID. Pass emoji="" to remove the reaction.
+    Set from_me=true for your own messages. For others' group messages, supply the author's sender_jid."""
     success, status_message = whatsapp_send_reaction(recipient, message_id, emoji, from_me, sender_jid)
     return {"success": success, "message": status_message}
 
@@ -408,42 +312,17 @@ def mark_messages_read(
     sender_jid: str = "",
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    """Mark selected WhatsApp messages as read and send read receipts.
-
-    This is an explicit external side effect. All message IDs must belong to the
-    same chat and sender.
-
-    Args:
-        message_ids: IDs of the messages to mark as read
-        chat_jid: JID of the chat containing the messages
-        sender_jid: JID or bare phone number of the original sender; required for groups
-        timestamp: Optional RFC 3339 read timestamp; defaults to the current time
-
-    Returns:
-        A dictionary containing success status and a status message
-    """
+    """Send WhatsApp read receipts for messages from one sender in one chat.
+    Groups require sender_jid (JID or bare phone number). Omit timestamp for the current time or use RFC 3339."""
     success, status_message = whatsapp_mark_messages_read(message_ids, chat_jid, sender_jid, timestamp)
     return {"success": success, "message": status_message}
 
 
 @mcp.tool()
 def send_file(recipient: str, media_path: str, caption: str = "") -> dict[str, Any]:
-    """Send a file (image, video, document) via WhatsApp, optionally with a caption.
-
-    When `caption` is provided, the file and text arrive as a single
-    attachment-with-caption message (one bubble in the WA UI), instead of
-    needing a separate follow-up send_message call. For group chats use the JID.
-
-    Args:
-        recipient: Either a phone number with country code (no + or symbols),
-                 or a JID (e.g., "123456789@s.whatsapp.net" or "123456789@g.us")
-        media_path: Absolute path to the media file (image, video, document)
-        caption: Optional text rendered with the file as a caption. Omit for a
-                 bare attachment.
-
-    Returns:
-        A dictionary containing success status and a status message
-    """
+    """Send an image, video or document with an optional caption in one WhatsApp message.
+    Use an absolute path under an allowed media root. Send to a JID or phone number with
+    country code (digits only). Groups require a JID."""
 
     # Call the whatsapp_send_file function
     success, status_message = whatsapp_send_file(recipient, media_path, caption)
@@ -452,37 +331,43 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> dict[str, A
 
 @mcp.tool()
 def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
-    """Send any audio file as a WhatsApp audio message to the specified recipient. For group messages use the JID. If it errors due to ffmpeg not being installed, use send_file instead.
-
-    Args:
-        recipient: The recipient - either a phone number with country code but no + or other symbols,
-                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
-        media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)
-
-    Returns:
-        A dictionary containing success status and a status message
-    """
+    """Send a WhatsApp voice note to a JID or phone number with country code (digits only).
+    Groups require a JID. Use an absolute path to an Opus .ogg file in an allowed media root.
+    Other extensions require FFmpeg and its temporary output must also be in an allowed root."""
     success, status_message = whatsapp_audio_voice_message(recipient, media_path)
     return {"success": success, "message": status_message}
 
 
 @mcp.tool()
 def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
-    """Download media from a WhatsApp message and get the local file path.
-
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-
-    Returns:
-        A dictionary containing success status, a status message, and the file path if successful
-    """
+    """Download a WhatsApp attachment to the server and return its local path. For an inline preview, use view_media.
+    On HTTP or SSE, a configured server also returns a link that expires within an hour or on restart.
+    Keep it private. Anyone with the link and access to the server can download the attachment."""
     file_path = whatsapp_download_media(message_id, chat_jid)
 
-    if file_path:
-        return {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
-    else:
+    if not file_path:
         return {"success": False, "message": "Failed to download media"}
+    result = {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
+    if transport == "stdio":
+        return result
+    url = media_links.signed_url(file_path, Path(MESSAGES_DB_PATH).parent)
+    if url:
+        result["url"] = url
+    return result
+
+
+@mcp.custom_route(media_links.ROUTE_PREFIX + "{path:path}", methods=["GET"])
+async def media_file(request: Request) -> Response:
+    """Serve a file named by a signed URL from download_media (http/sse transports only)."""
+    target = media_links.resolve(
+        request.path_params["path"],
+        request.query_params.get("expires", ""),
+        request.query_params.get("sig", ""),
+        Path(MESSAGES_DB_PATH).parent,
+    )
+    if target is None:
+        return PlainTextResponse("Not found", status_code=404)
+    return FileResponse(target, filename=target.name, headers={"Cache-Control": "private, no-store"})
 
 
 @mcp.tool()
@@ -491,23 +376,8 @@ def view_media(
     chat_jid: str,
     max_dimension: PreviewDimension = media_preview.DEFAULT_MAX_DIMENSION,
 ) -> Any:
-    """View the media of a WhatsApp message as an image.
-
-    download_media only returns a local file path, which a client without
-    filesystem access cannot open. This returns the picture itself instead.
-    Videos return their first frame, which is enough to tell what was sent.
-    Both are downscaled so a single photo cannot flood the context. Voice notes
-    are not images — use transcribe_audio or read the transcript from the
-    message content with list_messages.
-
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
-        max_dimension: Longest edge of the returned image in pixels (default 1024)
-
-    Returns:
-        Image content on success, otherwise a dictionary explaining why not
-    """
+    """Show a scaled WhatsApp image or the first frame of a video inline. Use download_media for
+    the file path or transcribe_audio for voice notes."""
     try:
         media_preview.validate_max_dimension(max_dimension)
     except media_preview.PreviewError as exc:
@@ -530,29 +400,10 @@ def view_media(
 def transcribe_audio(
     message_id: str, chat_jid: str, force: bool = False, use_chat_context: bool = False
 ) -> dict[str, Any]:
-    """Transcribe a WhatsApp voice note and return its text.
-
-    Runs whisper.cpp locally by default, or sends audio to the operator's
-    configured OpenAI-compatible endpoint. The transcript is also written into
-    the message's empty content field, so afterwards it is readable through list_messages by any
-    client — including one with no filesystem access — without transcribing
-    again.
-
-    Call this for a voice note whose content field is still empty. Requires
-    whisper.cpp, FFmpeg, and WHISPER_MODEL for the default provider; alternatively
-    configure WHATSAPP_TRANSCRIPTION_PROVIDER=openai_compatible, URL and MODEL.
-
-    Args:
-        message_id: The ID of the message containing the voice note
-        chat_jid: The JID of the chat containing the message
-        force: Transcribe again even when a transcript is already stored
-        use_chat_context: Give local whisper.cpp a short glossary from nearby
-            messages in this chat. Defaults to false, is ignored by HTTP
-            providers, and does not invalidate a stored transcript.
-
-    Returns:
-        A dictionary with success status and the transcript
-    """
+    """Transcribe a WhatsApp voice note locally with whisper.cpp or upload audio to the configured
+    transcription endpoint. Saves text in empty message content for list_messages. Reuses stored
+    transcripts unless force=true. Set use_chat_context=true to give local whisper.cpp a glossary
+    from nearby messages in this chat. The HTTP provider never receives the glossary."""
     if not force:
         existing = transcription.stored_transcript(MESSAGES_DB_PATH, message_id, chat_jid)
         if existing:

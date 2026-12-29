@@ -19,6 +19,7 @@ import (
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -3089,6 +3090,50 @@ func TestNewMessageStoreCreatesMessagesChatJIDIndex(t *testing.T) {
 	}
 }
 
+func TestNewMessageStoreCreatesOwnerOnlyDatabase(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatalf("NewMessageStore() failed: %v", err)
+	}
+	defer func() { _ = ms.Close() }()
+	assertPermissionBits(t, "store/messages.db", 0o600)
+}
+
+// The session database is opened by sqlstore in main(), so open it the same way.
+func TestCreateOwnerOnlyDatabaseIsKeptBySQLStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "whatsapp.db")
+	if err := createOwnerOnlyDatabase(path); err != nil {
+		t.Fatalf("createOwnerOnlyDatabase(%q): %v", path, err)
+	}
+
+	container, err := sqlstore.New(context.Background(), "sqlite3", "file:"+path+"?_foreign_keys=on", waLog.Noop)
+	if err != nil {
+		t.Fatalf("sqlstore.New() on an empty file: %v", err)
+	}
+	defer func() { _ = container.Close() }()
+	assertPermissionBits(t, path, 0o600)
+}
+
+func TestCreateOwnerOnlyDatabaseLeavesExistingFileUntouched(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.db")
+	if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+		t.Fatalf("create existing database: %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("set existing database permissions: %v", err)
+	}
+
+	if err := createOwnerOnlyDatabase(path); err != nil {
+		t.Fatalf("createOwnerOnlyDatabase(%q): %v", path, err)
+	}
+	assertPermissionBits(t, path, 0o644)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "existing" {
+		t.Fatalf("existing database changed: %q, %v", data, err)
+	}
+}
+
 func TestEnsureOwnerOnlyDirectoryLeavesExistingPermissionsUntouched(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing")
 	if err := os.Mkdir(path, 0o700); err != nil {
@@ -3257,11 +3302,6 @@ func TestResolveMentionJIDs(t *testing.T) {
 			[]string{phoneLID.String()},
 		},
 		{
-			"unparseable entry skipped",
-			[]string{"1.2.3@s.whatsapp.net", "12025551234"},
-			[]string{phonePN.String(), phoneLID.String()},
-		},
-		{
 			"empty input yields nil",
 			nil,
 			nil,
@@ -3270,7 +3310,10 @@ func TestResolveMentionJIDs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveMentionJIDs(client, tc.mentions)
+			got, err := resolveMentionJIDs(client, tc.mentions)
+			if err != nil {
+				t.Fatalf("resolveMentionJIDs(%v) error: %v", tc.mentions, err)
+			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("resolveMentionJIDs(%v) = %v, want %v", tc.mentions, got, tc.want)
 			}
@@ -3280,6 +3323,41 @@ func TestResolveMentionJIDs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestResolveMentionJIDs_UnparseableEntry verifies that one bad entry fails the
+// whole list, even next to a valid one, and that the error names it.
+func TestResolveMentionJIDs_UnparseableEntry(t *testing.T) {
+	got, err := resolveMentionJIDs(newTestClient(&mockLIDStore{}), []string{"12025551234", "1.2.3@s.whatsapp.net"})
+	if err == nil {
+		t.Fatalf("resolveMentionJIDs = %v, nil; want an error", got)
+	}
+	if !strings.Contains(err.Error(), `"1.2.3@s.whatsapp.net"`) {
+		t.Errorf("error %q does not name the bad mention", err)
+	}
+}
+
+// TestSendHandler_UnpairedWithMention_ReportsNotConnected verifies that a
+// bridge that is not paired yet, whose device has no LID store, answers a send
+// with a mention instead of panicking on the lookup.
+func TestSendHandler_UnpairedWithMention_ReportsNotConnected(t *testing.T) {
+	const token = "supersecrettoken1234567890abcdef"
+	handler := newRESTMux(newTestClient(nil), newTestMessageStore(t), 8080, token, nil)
+
+	body := `{"recipient":"123456789@g.us","message":"hi @12025551234","mentions":["12025551234"]}`
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/send", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+
+	var got SendMessageResponse
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Success || got.Message != "Not connected to WhatsApp" {
+		t.Errorf("response = %+v, want the not-connected answer", got)
 	}
 }
 

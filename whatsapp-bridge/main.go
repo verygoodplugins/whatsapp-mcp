@@ -111,6 +111,21 @@ func writeOwnerOnlyFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// createOwnerOnlyDatabase makes an empty 0600 file for SQLite to fill: SQLite
+// takes an empty file as a new database and keeps its mode, and would create it
+// 0644 itself. The -wal, -shm and -journal files copy the database's mode. An
+// existing database keeps its permissions.
+func createOwnerOnlyDatabase(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
 func validateStorePathComponent(name, value string) error {
 	if value == "" || value == "." || value == ".." || filepath.IsAbs(value) ||
 		filepath.Base(value) != value || strings.ContainsAny(value, `/\\`) {
@@ -181,6 +196,10 @@ func NewMessageStore() (*MessageStore, error) {
 	// group/other readable.
 	if err := ensureOwnerOnlyDirectory("store"); err != nil {
 		return nil, fmt.Errorf("failed to create store directory: %v", err)
+	}
+
+	if err := createOwnerOnlyDatabase("store/messages.db"); err != nil {
+		return nil, fmt.Errorf("failed to create message database: %v", err)
 	}
 
 	// Open SQLite database for messages
@@ -927,6 +946,10 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 		qmid = quotedMessageId
 	}
 
+	// Keep the URL, key, hashes and length together. Mixing fields from two
+	// deliveries can make the file impossible to download. Pick the stored
+	// set only when a replay is incomplete, atomically with the other updates.
+	incomplete := !hasCompleteMediaInfo(url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
 	_, err := store.db.Exec(
 		`INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id)
@@ -941,15 +964,19 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 			END,
 			timestamp = excluded.timestamp,
 			is_from_me = excluded.is_from_me,
-			media_type = excluded.media_type,
-			filename = excluded.filename,
-			url = excluded.url,
-			media_key = excluded.media_key,
-			file_sha256 = excluded.file_sha256,
-			file_enc_sha256 = excluded.file_enc_sha256,
-			file_length = excluded.file_length,
+			(media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length) = (
+				SELECT messages.media_type, messages.filename, messages.url, messages.media_key,
+					messages.file_sha256, messages.file_enc_sha256, messages.file_length
+				WHERE ? AND messages.media_type != '' AND messages.url != ''
+					AND length(messages.media_key) > 0 AND length(messages.file_sha256) > 0
+					AND length(messages.file_enc_sha256) > 0 AND messages.file_length > 0
+				UNION ALL
+				SELECT excluded.media_type, excluded.filename, excluded.url, excluded.media_key,
+					excluded.file_sha256, excluded.file_enc_sha256, excluded.file_length
+				LIMIT 1
+			),
 			quoted_message_id = COALESCE(excluded.quoted_message_id, messages.quoted_message_id)`,
-		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, qmid,
+		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, qmid, incomplete,
 	)
 	return err
 }
@@ -1510,16 +1537,16 @@ func resolveRecipientJID(client *whatsmeow.Client, recipient string) (types.JID,
 // resolveMentionJIDs maps mention entries (phone numbers or JIDs) to the JID
 // strings WhatsApp expects in ContextInfo.MentionedJID. Phone-number entries
 // contribute both the phone JID and, when known, its LID form so the mention
-// renders regardless of the group's addressing mode.
-func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
+// renders regardless of the group's addressing mode. An entry that does not
+// parse fails the whole list, so a requested mention is never silently dropped.
+func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) ([]string, error) {
 	var resolved []string
 	for _, mention := range mentions {
 		var jid types.JID
 		if strings.Contains(mention, "@") {
 			parsed, err := types.ParseJID(mention)
 			if err != nil {
-				fmt.Printf("Warning: skipping unparseable mention %q: %v\n", mention, err)
-				continue
+				return nil, fmt.Errorf("Error parsing mention %q: %v", mention, err)
 			}
 			jid = parsed
 		} else {
@@ -1532,7 +1559,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 			}
 		}
 	}
-	return resolved
+	return resolved, nil
 }
 
 // Function to send a WhatsApp message
@@ -1541,10 +1568,12 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		return false, "Not connected to WhatsApp"
 	}
 
-	mentionedJIDs := resolveMentionJIDs(client, mentions)
+	mentionedJIDs, err := resolveMentionJIDs(client, mentions)
+	if err != nil {
+		return false, err.Error()
+	}
 
 	var settingsLookupJID types.JID
-	var err error
 
 	if strings.Contains(recipient, "@") {
 		settingsLookupJID, err = types.ParseJID(recipient)
@@ -1903,6 +1932,22 @@ func extractMediaInfo(msg *waProto.Message, msgTimestamp time.Time, msgID string
 	if stk := msg.GetStickerMessage(); stk != nil {
 		return "sticker", "sticker_" + suffix + ".webp",
 			stk.GetURL(), stk.GetMediaKey(), stk.GetFileSHA256(), stk.GetFileEncSHA256(), stk.GetFileLength()
+	}
+
+	// Business template / interactive messages carry their attachment in a header
+	// (e.g. e-invoices sent as a document template). Treat it like a plain document.
+	var headerDoc *waProto.DocumentMessage
+	if tpl := msg.GetTemplateMessage(); tpl != nil {
+		headerDoc = tpl.GetHydratedTemplate().GetDocumentMessage()
+		if headerDoc == nil {
+			headerDoc = tpl.GetHydratedFourRowTemplate().GetDocumentMessage()
+		}
+	}
+	if headerDoc == nil {
+		headerDoc = msg.GetInteractiveMessage().GetHeader().GetDocumentMessage()
+	}
+	if headerDoc != nil {
+		return extractMediaInfo(&waProto.Message{DocumentMessage: headerDoc}, msgTimestamp, msgID)
 	}
 
 	return "", "", "", nil, nil, nil, 0
@@ -3028,6 +3073,11 @@ func main() {
 		return
 	}
 
+	if err := createOwnerOnlyDatabase(whatsmeowDBPath); err != nil {
+		logger.Errorf("Failed to create session database: %v", err)
+		return
+	}
+
 	container, err := sqlstore.New(context.Background(), "sqlite3", "file:store/whatsapp.db?_foreign_keys=on", dbLog)
 	if err != nil {
 		logger.Errorf("Failed to connect to database: %v", err)
@@ -3156,6 +3206,7 @@ func main() {
 	connection.client.Store(client)
 	connection.connect = func(ctx context.Context) error { return connection.client.Load().ConnectContext(ctx) }
 	connection.disconnect = func() { connection.client.Load().Disconnect() }
+	connection.socketAlive = func() bool { return connection.client.Load().IsConnected() }
 	connection.qrChannel = func(ctx context.Context) (<-chan whatsmeow.QRChannelItem, error) {
 		return connection.client.Load().GetQRChannel(ctx)
 	}

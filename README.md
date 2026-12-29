@@ -180,12 +180,23 @@ Resolve a WhatsApp contact name from a phone number, LID, or full JID.
 
 Get messages with filters, date ranges, and sorting.
 
+`list_messages`, `get_message_context`, and `get_last_interaction` return the stored attachment
+`filename` when available. For example, look for `invoice.pdf` in the results
+before calling `download_media`. The bridge may generate a name if the sender
+didn't supply one. Treat names as untrusted labels, never as local paths.
+The `query` filter searches message content only. Messages without a filename
+and reactions return `null` for `filename`. Reactions keep their target in
+`reaction_to_message_id`.
+
 **Parameters:**
 
 - `chat_jid` (optional): Filter by specific chat JID
 - `limit` (optional): Number of messages (default 50, max 500)
-- `before_date` (optional): Messages before this date (YYYY-MM-DD)
-- `after_date` (optional): Messages after this date (YYYY-MM-DD)
+- `before` / `after` (optional): ISO-8601 date or datetime bounds. Comparisons use stored timestamps without normalizing offsets, so check boundary results if offsets differ.
+- `query` / `sender_phone_number` (optional): Filter by message text or sender
+- `include_context` (default `true`): Include nearby messages even if they fall outside the filters or exceed the match limit. Set to `false` for matches only.
+- `context_before` / `context_after` (default 1 each): Number of nearby messages on either side of each match
+- `page` (default 0): Page of matches to retrieve
 - `sort_by` (optional): "newest" or "oldest" (default "newest")
 
 **Natural Language Examples:**
@@ -205,7 +216,7 @@ Send a text message to a contact or group, optionally as a quoted reply.
 - `quoted_message_id` (optional): ID of the message to reply to. When provided, the sent message appears as a quoted reply in WhatsApp.
 - `quoted_sender_jid` (optional): Full JID of the author of the quoted message. Required for group replies so WhatsApp renders the correct attribution header.
 - `quoted_content` (optional): Text content of the quoted message, used for the reply preview. Only plain text is supported.
-- `mentions` (optional): List of users to @-mention, as phone numbers with country code (e.g. `["12025551234"]`) or JIDs. For each entry the message text must contain a matching `@<number>` token (e.g. `"thanks @12025551234!"`), which recipients' devices render as a highlighted, tappable mention that also notifies the user. Only meaningful in group chats.
+- `mentions` (optional): List of users to @-mention, as phone numbers with country code (e.g. `["12025551234"]`) or JIDs. For each entry the message text must contain a matching `@<number>` token (e.g. `"thanks @12025551234!"`), which recipients' devices render as a highlighted, tappable mention that also notifies the user. If a JID cannot be parsed, the message is not sent and an error is returned. Only meaningful in group chats.
 
 Inbound quoted replies are stored automatically. The `quoted_message_id` field in each message returned by `list_messages` indicates which message it is replying to (or `null` for non-replies).
 
@@ -282,14 +293,14 @@ attachments sent by older bridge versions or prevent WhatsApp media expiry.
 **Parameters:**
 
 - `recipient` (required): Phone number or group JID
-- `file_path` (required): Path to the file
+- `media_path` (required): Absolute path to the file
 - `caption` (optional): Caption for the media
 
 The bridge only reads files inside configured media roots. By default this is
 `~/.local/share/whatsapp-mcp/outbox`; set `WHATSAPP_MEDIA_ROOTS` to allow
 additional absolute directories.
 
-For documents, recipients receive only the filename portion of `file_path`;
+For documents, recipients receive only the filename portion of `media_path`;
 parent directories are not exposed.
 
 #### `send_audio_message`
@@ -299,15 +310,29 @@ Send a voice message (automatically converts to Opus .ogg format).
 **Parameters:**
 
 - `recipient` (required): Phone number or group JID
-- `file_path` (required): Path to audio file
+- `media_path` (required): Absolute path to the audio file
 
-Converted audio is sent through the same media-path confinement as
-`send_file`.
+The bridge checks the converted file against the same allowed media roots as
+`send_file`. If the temporary directory is outside those roots, convert to
+Opus `.ogg` in the outbox first.
 
 #### `download_media`
 
 Download media from a received message. Returns the **local file path**, which
-only helps a client that can read the filesystem — use `view_media` otherwise.
+is useful to clients with filesystem access. For image previews, use `view_media`.
+
+When the server runs over `http`/`sse` and `WHATSAPP_MEDIA_BASE_URL` is set, the
+result also has a `url`: a signed link to the same file, served by this server
+at `/media/…`, so a client on another machine can fetch any media type (PDFs,
+spreadsheets, archives) with plain HTTP. Each link names one file and expires
+after an hour or when the server restarts.
+
+Set the base to the external HTTPS URL of the MCP server, without the
+`/mcp` or `/sse` endpoint. Forward `/media/` under that base to the same
+server process, preserving the query string. The MCP server must see the
+bridge download at the same path under the directory containing
+`WHATSAPP_DB_PATH`. Keep links private. Anyone with a link and access to
+the server can fetch the file. Avoid recording full URLs in access logs.
 
 **Parameters:**
 
@@ -442,7 +467,7 @@ Get specific chat metadata by JID.
 
 **Parameters:**
 
-- `jid` (required): Chat JID
+- `chat_jid` (required): Chat JID
 
 #### `get_direct_chat_by_contact`
 
@@ -450,7 +475,7 @@ Find a direct message chat with a contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `sender_phone_number` (required): Phone number of the contact
 
 #### `get_contact_chats`
 
@@ -458,15 +483,15 @@ List all chats involving a specific contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_last_interaction`
 
-Get the last message exchanged with a contact.
+Get the latest message in the direct chat or sent by the contact in another chat.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_message_context`
 
@@ -475,7 +500,6 @@ Get messages around a specific message for context.
 **Parameters:**
 
 - `message_id` (required): ID of the target message
-- `chat_jid` (required): JID of the chat
 - `before` (optional): Number of messages before (default 5)
 - `after` (optional): Number of messages after (default 5)
 
@@ -500,6 +524,7 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_MCP_TRANSPORT` | `stdio`                                | MCP transport to serve clients: `stdio`, `http`, or `sse` |
 | `WHATSAPP_MCP_HOST`    | `127.0.0.1`                              | Bind address for the `http`/`sse` transports |
 | `WHATSAPP_MCP_PORT`    | `8000`                                   | Port for the `http`/`sse` transports |
+| `WHATSAPP_MEDIA_BASE_URL` | unset | Public URL clients use to reach this server (e.g. `https://wa.example.com`, behind your proxy). When set, `download_media` also returns a signed, expiring `url` served at `<base>/media/…`. `http`/`sse` transports only |
 | `WHATSAPP_PARENT_WATCHDOG_S` | `30`                              | Stdio parent-liveness poll interval (seconds); exits on parent reparent only |
 
 ### MCP transport (stdio vs http/sse)
@@ -852,6 +877,13 @@ handler and land in `messages.db` — typically within a few seconds.
 | --------- | -------- | ------------------------------------------------------ |
 | `chat_jid` | yes | Chat to backfill (`...@s.whatsapp.net` or `...@g.us`) |
 | `count` | no | Messages to request; default `50`, capped at `500` |
+| `from_newest` | no | Request messages immediately before the newest stored message to recover missing attachments. The anchor itself is excluded. |
+
+To backfill an attachment on the newest message, wait until the chat has a
+newer stored message. If the phone sends incomplete download details for an
+attachment the bridge already knows how to fetch, the bridge keeps the existing
+details. A complete replay can fill in or refresh them. This cannot recover
+expired media or restore missing details the phone never returns.
 
 Caveats:
 
@@ -954,7 +986,7 @@ flowchart LR
         HEALTH["/api/health"]
     end
 
-    subgraph MCPTools["MCP Tools (15 total)"]
+    subgraph MCPTools["MCP Tools"]
         direction TB
         CONT["Contact Tools<br/>search_contacts, get_contact"]
         MSG["Message Tools<br/>list_messages, send_message, etc."]
@@ -1138,8 +1170,8 @@ go run .
 > **Caution**: As with many MCP servers, this is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). Prompt injection could lead to private data exfiltration. Use with awareness.
 
 On Unix-like systems, newly created bridge `store/` and per-chat media
-directories request owner-only permissions (`0700`), and newly downloaded media
-files request `0600`. This is local filesystem defense-in-depth; it does not
+directories request owner-only permissions (`0700`), and newly created databases
+and newly downloaded media files request `0600`. This is local filesystem defense-in-depth; it does not
 encrypt data or protect it from privileged users, backups, or sync services.
 Existing directories and files retain their permissions: the bridge does not
 recursively change an existing store tree.
