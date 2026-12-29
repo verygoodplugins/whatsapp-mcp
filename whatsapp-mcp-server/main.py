@@ -175,9 +175,9 @@ def list_messages(
     sort_by: str = "newest",
 ) -> list[dict[str, Any]]:
     """Search stored WhatsApp messages by text, sender, chat or ISO-8601 dates.
-    Use the stored timestamp offset for date filters. Offsets aren't normalized.
-    Sort by "newest" or "oldest". Limit caps matches at 500. Surrounding messages can exceed
-    the limit and fall outside filters. Set include_context=false for matches only."""
+    Use the stored timestamp offset. Offsets aren't normalized. Sort by "newest" or "oldest".
+    The limit caps matches at 500. Context can exceed it and fall outside filters. Set include_context=false
+    for matches only. Check filename for attachments. The query searches message text only."""
     # Cap limit at 500 to prevent excessive queries
     limit = max(1, min(limit, 500))
     page = max(0, page)
@@ -250,7 +250,8 @@ def get_last_interaction(jid: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_message_context(message_id: str, before: int = 5, after: int = 5) -> dict[str, Any]:
-    """Read a stored WhatsApp message by ID with the preceding and following messages in its chat."""
+    """Read a stored WhatsApp message by ID with nearby messages in its chat.
+    Each includes the attachment filename when available."""
     context = whatsapp_get_message_context(message_id, before, after)
     return {
         "message": msg_to_dict(context.message),

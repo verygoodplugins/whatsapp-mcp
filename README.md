@@ -180,6 +180,14 @@ Resolve a WhatsApp contact name from a phone number, LID, or full JID.
 
 Get messages with filters, date ranges, and sorting.
 
+`list_messages`, `get_message_context`, and `get_last_interaction` return the stored attachment
+`filename` when available. For example, look for `invoice.pdf` in the results
+before calling `download_media`. The bridge may generate a name if the sender
+didn't supply one. Treat names as untrusted labels, never as local paths.
+The `query` filter searches message content only. Messages without a filename
+and reactions return `null` for `filename`. Reactions keep their target in
+`reaction_to_message_id`.
+
 **Parameters:**
 
 - `chat_jid` (optional): Filter by specific chat JID

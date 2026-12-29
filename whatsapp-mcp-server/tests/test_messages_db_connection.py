@@ -94,3 +94,36 @@ def test_messages_db_path_with_uri_special_characters(tmp_path, monkeypatch):
 
     assert whatsapp.list_chats() == []
     assert whatsapp.list_messages(include_context=False) == []
+
+
+def test_attachment_names_in_list_and_context(tmp_path, monkeypatch):
+    import main
+
+    db = _make_db(tmp_path / "messages.db")
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(db))
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO chats (jid, name) VALUES ('123@g.us', 'Test')")
+        conn.executemany(
+            """INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename)
+               VALUES (?, '123@g.us', 'me', '', ?, 1, ?, ?)""",
+            [
+                ("doc", "2026-01-01 10:00:00", "document", "Rechnung №1.pdf"),
+                ("reaction", "2026-01-01 10:01:00", "reaction", "doc"),
+                ("text", "2026-01-01 10:02:00", "", ""),
+            ],
+        )
+
+    for include_context in (False, True):
+        messages = {m["id"]: m for m in main.list_messages(include_context=include_context)}
+        assert messages["doc"]["filename"] == "Rechnung №1.pdf"
+        assert messages["doc"]["reaction_to_message_id"] is None
+        assert messages["reaction"]["filename"] is None
+        assert messages["reaction"]["reaction_to_message_id"] == "doc"
+        assert messages["text"]["filename"] is None
+
+    assert main.get_message_context("doc")["message"]["filename"] == "Rechnung №1.pdf"
+    assert main.get_message_context("reaction")["before"][0]["filename"] == "Rechnung №1.pdf"
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE messages SET timestamp = '2026-01-02 10:00:00' WHERE id = 'doc'")
+    assert whatsapp.get_last_interaction("123@g.us")["filename"] == "Rechnung №1.pdf"
