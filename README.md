@@ -184,8 +184,11 @@ Get messages with filters, date ranges, and sorting.
 
 - `chat_jid` (optional): Filter by specific chat JID
 - `limit` (optional): Number of messages (default 50, max 500)
-- `before_date` (optional): Messages before this date (YYYY-MM-DD)
-- `after_date` (optional): Messages after this date (YYYY-MM-DD)
+- `before` / `after` (optional): ISO-8601 date or datetime bounds. Comparisons use stored timestamps without normalizing offsets, so check boundary results if offsets differ.
+- `query` / `sender_phone_number` (optional): Filter by message text or sender
+- `include_context` (default `true`): Include nearby messages even if they fall outside the filters or exceed the match limit. Set to `false` for matches only.
+- `context_before` / `context_after` (default 1 each): Number of nearby messages on either side of each match
+- `page` (default 0): Page of matches to retrieve
 - `sort_by` (optional): "newest" or "oldest" (default "newest")
 
 **Natural Language Examples:**
@@ -282,14 +285,14 @@ attachments sent by older bridge versions or prevent WhatsApp media expiry.
 **Parameters:**
 
 - `recipient` (required): Phone number or group JID
-- `file_path` (required): Path to the file
+- `media_path` (required): Absolute path to the file
 - `caption` (optional): Caption for the media
 
 The bridge only reads files inside configured media roots. By default this is
 `~/.local/share/whatsapp-mcp/outbox`; set `WHATSAPP_MEDIA_ROOTS` to allow
 additional absolute directories.
 
-For documents, recipients receive only the filename portion of `file_path`;
+For documents, recipients receive only the filename portion of `media_path`;
 parent directories are not exposed.
 
 #### `send_audio_message`
@@ -299,10 +302,11 @@ Send a voice message (automatically converts to Opus .ogg format).
 **Parameters:**
 
 - `recipient` (required): Phone number or group JID
-- `file_path` (required): Path to audio file
+- `media_path` (required): Absolute path to the audio file
 
-Converted audio is sent through the same media-path confinement as
-`send_file`.
+The bridge checks the converted file against the same allowed media roots as
+`send_file`. If the temporary directory is outside those roots, convert to
+Opus `.ogg` in the outbox first.
 
 #### `download_media`
 
@@ -435,7 +439,7 @@ Get specific chat metadata by JID.
 
 **Parameters:**
 
-- `jid` (required): Chat JID
+- `chat_jid` (required): Chat JID
 
 #### `get_direct_chat_by_contact`
 
@@ -443,7 +447,7 @@ Find a direct message chat with a contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `sender_phone_number` (required): Phone number of the contact
 
 #### `get_contact_chats`
 
@@ -451,15 +455,15 @@ List all chats involving a specific contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_last_interaction`
 
-Get the last message exchanged with a contact.
+Get the latest message in the direct chat or sent by the contact in another chat.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_message_context`
 
@@ -468,7 +472,6 @@ Get messages around a specific message for context.
 **Parameters:**
 
 - `message_id` (required): ID of the target message
-- `chat_jid` (required): JID of the chat
 - `before` (optional): Number of messages before (default 5)
 - `after` (optional): Number of messages after (default 5)
 
@@ -947,7 +950,7 @@ flowchart LR
         HEALTH["/api/health"]
     end
 
-    subgraph MCPTools["MCP Tools (15 total)"]
+    subgraph MCPTools["MCP Tools"]
         direction TB
         CONT["Contact Tools<br/>search_contacts, get_contact"]
         MSG["Message Tools<br/>list_messages, send_message, etc."]
