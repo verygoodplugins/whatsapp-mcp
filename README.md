@@ -233,7 +233,7 @@ automatically.
 - "Mark those messages as read"
 - "Mark the last three messages from Alice in the team group as read"
 
-#### `request_chat_history`
+#### `request_older_messages`
 
 Ask the phone for messages older than the oldest one stored locally for a chat.
 Success means the request was sent; messages arrive asynchronously, usually
@@ -847,7 +847,7 @@ excluded from chat listings until a message or reaction is stored.
 `--full-history-pair` only applies to a fresh pair, so recovering a gap in one
 chat otherwise means deleting `whatsapp.db` and re-syncing everything. To ask
 the phone for older messages in a single chat *without* re-pairing, use the
-[`request_chat_history`](#request_chat_history) tool or call the bridge directly:
+[`request_older_messages`](#request_older_messages) tool or call the bridge directly:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/api/history \
@@ -967,7 +967,7 @@ flowchart LR
         HEALTH["/api/health"]
     end
 
-    subgraph MCPTools["MCP Tools (18 total)"]
+    subgraph MCPTools["MCP Tools (15 total)"]
         direction TB
         CONT["Contact Tools<br/>search_contacts, get_contact"]
         MSG["Message Tools<br/>list_messages, send_message, etc."]

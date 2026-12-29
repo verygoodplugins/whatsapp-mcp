@@ -1389,7 +1389,7 @@ def mark_messages_read(
         return False, f"Unexpected error: {str(e)}"
 
 
-def request_chat_history(chat_jid: str, count: int = 50) -> tuple[bool, str]:
+def request_older_messages(chat_jid: str, count: int = 50) -> tuple[bool, str]:
     """Ask the phone, through the WhatsApp bridge, for older messages in one chat."""
     try:
         chat_jid = chat_jid.strip()

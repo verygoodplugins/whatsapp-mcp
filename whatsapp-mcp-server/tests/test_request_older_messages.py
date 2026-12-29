@@ -40,7 +40,7 @@ def bridge(monkeypatch):
 
 
 def test_tool_posts_history_request_to_bridge(bridge):
-    result = main.request_chat_history(f" {CHAT_JID} ", count=200)
+    result = main.request_older_messages(f" {CHAT_JID} ", count=200)
 
     assert result == {"success": True, "message": "Requested up to 50 messages"}
     assert bridge.calls == [
@@ -53,7 +53,7 @@ def test_tool_posts_history_request_to_bridge(bridge):
 
 
 def test_tool_requests_fifty_messages_by_default(bridge):
-    main.request_chat_history(CHAT_JID)
+    main.request_older_messages(CHAT_JID)
 
     assert bridge.calls[0]["json"]["count"] == 50
 
@@ -68,7 +68,7 @@ def test_tool_requests_fifty_messages_by_default(bridge):
     ],
 )
 def test_invalid_input_is_rejected_without_calling_bridge(bridge, chat_jid, count, expected_message):
-    result = main.request_chat_history(chat_jid, count)
+    result = main.request_older_messages(chat_jid, count)
 
     assert result["success"] is False
     assert expected_message in result["message"]
@@ -85,7 +85,7 @@ def test_invalid_input_is_rejected_without_calling_bridge(bridge, chat_jid, coun
 def test_bridge_errors_are_surfaced(bridge, status_code, bridge_message):
     bridge.response = BridgeResponse(status_code, False, bridge_message)
 
-    result = main.request_chat_history(CHAT_JID)
+    result = main.request_older_messages(CHAT_JID)
 
     assert result["success"] is False
     assert f"HTTP {status_code}" in result["message"]
@@ -95,7 +95,7 @@ def test_bridge_errors_are_surfaced(bridge, status_code, bridge_message):
 def test_unreachable_bridge_returns_failure(bridge):
     bridge.response = requests.ConnectionError("connection refused")
 
-    result = main.request_chat_history(CHAT_JID)
+    result = main.request_older_messages(CHAT_JID)
 
     assert result["success"] is False
     assert "connection refused" in result["message"]

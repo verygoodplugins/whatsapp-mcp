@@ -46,7 +46,7 @@ from whatsapp import (
     mark_messages_read as whatsapp_mark_messages_read,
 )
 from whatsapp import (
-    request_chat_history as whatsapp_request_chat_history,
+    request_older_messages as whatsapp_request_older_messages,
 )
 from whatsapp import (
     search_contacts as whatsapp_search_contacts,
@@ -429,26 +429,18 @@ def mark_messages_read(
 
 
 @mcp.tool()
-def request_chat_history(chat_jid: str, count: int = 50) -> dict[str, Any]:
-    """Request messages older than the oldest one stored locally for a WhatsApp chat.
+def request_older_messages(chat_jid: str, count: int = 50) -> dict[str, Any]:
+    """Ask the phone for 1–500 older messages in a chat with at least one stored message.
 
-    Success means the request was sent, not that messages arrived. They arrive
-    asynchronously, usually within seconds, and are then readable with
-    list_messages. The phone decides how many it returns, possibly none.
-
-    To page further back, wait until older messages appear in list_messages
-    before calling again; calling sooner requests the same messages. If nothing
-    older appears, stop rather than retrying repeatedly.
+    Success means the request was sent. Wait, then check list_messages for
+    earlier timestamps. Request another page only if older messages appeared.
+    Otherwise stop.
 
     Args:
-        chat_jid: JID of the chat, as returned by list_chats. At least one message
-            must already be stored for it
-        count: Number of messages to request, from 1 to 500 (default 50)
-
-    Returns:
-        A dictionary containing success status and a status message
+        chat_jid: JID of the chat, as returned by list_chats
+        count: Number of messages to request (default 50)
     """
-    success, status_message = whatsapp_request_chat_history(chat_jid, count)
+    success, status_message = whatsapp_request_older_messages(chat_jid, count)
     return {"success": success, "message": status_message}
 
 
