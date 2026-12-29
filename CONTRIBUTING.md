@@ -49,11 +49,31 @@ uv run main.py
 
 ## What needs more discussion
 
-- New MCP tools (need a real-world use case + tool description).
+- New MCP tools (see [Designing MCP tools](#designing-mcp-tools)).
 - New env vars or CLI flags.
 - Schema changes to `messages.db`.
 - Anything touching the webhook payload shape.
 - Anything touching authentication or network bind defaults.
+
+## Designing MCP tools
+
+Every tool adds another choice for the agent, and some clients load the entire
+catalog into context. Start with a real user request and find the closest tool
+in [main.py](./whatsapp-mcp-server/main.py). Can it already do the job?
+
+- For “show my oldest messages”, use `list_messages(sort_by="oldest")`. Prefer
+  adding a filter to the same query when a search criterion is missing.
+- Sending read receipts deserves a separate tool. An agent should be able to
+  search messages without telling anyone they were read.
+
+If you propose a new tool, name the closest one in the issue and PR, explain
+why extending it would be confusing or unsafe, and include the proposed description.
+
+FastMCP sends the tool's docstring to clients. Help the agent choose the tool
+and use it correctly. Keep side effects, conditional requirements and limits
+that the schema cannot express. Skip repeated types and defaults. Put worked
+examples and full field lists in the README. The Python tests check that each
+published description is nonempty and at most 400 characters.
 
 ## What we'll likely close
 

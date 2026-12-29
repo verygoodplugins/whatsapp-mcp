@@ -9,6 +9,7 @@ Thanks for the PR! A couple of quick checks before you submit:
 ## Summary
 
 <!-- What does this PR do, and why? 1-3 bullets is plenty. -->
+<!-- Adding an MCP tool? Name the closest existing tool, explain why extending it falls short, and include the proposed description. See CONTRIBUTING.md. -->
 
 -
 
