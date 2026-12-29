@@ -195,6 +195,7 @@ def list_messages(
     """Get WhatsApp messages matching specified criteria with optional context.
 
     Each message includes sender_display showing "Name (phone)" for easy identification.
+    Check filename for attachment names before downloading. The query searches message content only.
 
     Args:
         after: ISO-8601 date string (e.g., "2026-01-01" or "2026-01-01T09:00:00")
@@ -320,6 +321,8 @@ def get_last_interaction(jid: str) -> dict[str, Any]:
 @mcp.tool()
 def get_message_context(message_id: str, before: int = 5, after: int = 5) -> dict[str, Any]:
     """Get context around a specific WhatsApp message.
+
+    The target and surrounding messages include filename when an attachment name is available.
 
     Args:
         message_id: The ID of the message to get context for
