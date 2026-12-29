@@ -174,7 +174,8 @@ def list_messages(
     context_after: int = 1,
     sort_by: str = "newest",
 ) -> list[dict[str, Any]]:
-    """Search stored WhatsApp messages by text, sender, chat or exclusive ISO-8601 date bounds.
+    """Search stored WhatsApp messages by text, sender, chat or ISO-8601 dates.
+    Use the stored timestamp offset for date filters. Offsets aren't normalized.
     Sort by "newest" or "oldest". Limit caps matches at 500. Surrounding messages can exceed
     the limit and fall outside filters. Set include_context=false for matches only."""
     # Cap limit at 500 to prevent excessive queries
@@ -231,7 +232,8 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str, Any]]:
-    """List a contact's direct chat and chats where they sent messages, most recent first (max 200 per page)."""
+    """Use a contact's full JID to list their direct chat and chats where they sent messages.
+    Most recent first, up to 200 per page."""
     limit = max(1, min(limit, 200))
     page = max(0, page)
     chats = whatsapp_get_contact_chats(jid, limit, page)
@@ -240,8 +242,8 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str
 
 @mcp.tool()
 def get_last_interaction(jid: str) -> dict[str, Any]:
-    """Get the latest message in the contact's direct chat or sent by them in another chat.
-    Returns an empty object if none was found."""
+    """Use a contact's full JID to find the latest message in their direct chat or sent by them
+    in another chat. Returns an empty object if none was found."""
     message = whatsapp_get_last_interaction(jid)
     return message if message else {}
 
@@ -322,7 +324,8 @@ def send_file(recipient: str, media_path: str, caption: str = "") -> dict[str, A
 @mcp.tool()
 def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
     """Send a WhatsApp voice note to a JID or phone number with country code (digits only).
-    Groups require a JID. Use an absolute path to an Opus .ogg file. Other extensions require FFmpeg."""
+    Groups require a JID. Use an absolute path to an Opus .ogg file in an allowed media root.
+    Other extensions require FFmpeg and its temporary output must also be in an allowed root."""
     success, status_message = whatsapp_audio_voice_message(recipient, media_path)
     return {"success": success, "message": status_message}
 

@@ -184,7 +184,7 @@ Get messages with filters, date ranges, and sorting.
 
 - `chat_jid` (optional): Filter by specific chat JID
 - `limit` (optional): Number of messages (default 50, max 500)
-- `before` / `after` (optional): Exclusive ISO-8601 date or datetime bounds
+- `before` / `after` (optional): ISO-8601 date or datetime bounds. Comparisons use stored timestamps without normalizing offsets, so check boundary results if offsets differ.
 - `query` / `sender_phone_number` (optional): Filter by message text or sender
 - `include_context` (default `true`): Include nearby messages even if they fall outside the filters or exceed the match limit. Set to `false` for matches only.
 - `context_before` / `context_after` (default 1 each): Number of nearby messages on either side of each match
@@ -304,8 +304,9 @@ Send a voice message (automatically converts to Opus .ogg format).
 - `recipient` (required): Phone number or group JID
 - `media_path` (required): Absolute path to the audio file
 
-Converted audio is sent through the same media-path confinement as
-`send_file`.
+The bridge checks the converted file against the same allowed media roots as
+`send_file`. If the temporary directory is outside those roots, convert to
+Opus `.ogg` in the outbox first.
 
 #### `download_media`
 
@@ -438,7 +439,7 @@ Get specific chat metadata by JID.
 
 **Parameters:**
 
-- `jid` (required): Chat JID
+- `chat_jid` (required): Chat JID
 
 #### `get_direct_chat_by_contact`
 
@@ -446,7 +447,7 @@ Find a direct message chat with a contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `sender_phone_number` (required): Phone number of the contact
 
 #### `get_contact_chats`
 
@@ -454,15 +455,15 @@ List all chats involving a specific contact.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_last_interaction`
 
-Get the last message exchanged with a contact.
+Get the latest message in the direct chat or sent by the contact in another chat.
 
 **Parameters:**
 
-- `phone` (required): Phone number of the contact
+- `jid` (required): Full contact JID
 
 #### `get_message_context`
 
@@ -471,7 +472,6 @@ Get messages around a specific message for context.
 **Parameters:**
 
 - `message_id` (required): ID of the target message
-- `chat_jid` (required): JID of the chat
 - `before` (optional): Number of messages before (default 5)
 - `after` (optional): Number of messages after (default 5)
 
