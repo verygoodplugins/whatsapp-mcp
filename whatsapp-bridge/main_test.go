@@ -1376,6 +1376,50 @@ func TestMigrateLegacyLIDChatsToPhoneJIDs_MigratesAndIsIdempotent(t *testing.T) 
 	}
 }
 
+// Every messages column must survive the move, including ones added after the
+// migration was written.
+func TestMigrateLegacyLIDChatsToPhoneJIDs_KeepsEveryMessageColumn(t *testing.T) {
+	ms := newTestMessageStore(t)
+
+	whatsappDBPath := filepath.Join(t.TempDir(), "whatsapp.db")
+	waDB, err := sql.Open("sqlite3", whatsappDBPath)
+	if err != nil {
+		t.Fatalf("failed to create whatsapp db: %v", err)
+	}
+	defer func() { _ = waDB.Close() }()
+	if _, err := waDB.Exec(`
+		CREATE TABLE whatsmeow_lid_map (lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
+		INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('111', '222');
+	`); err != nil {
+		t.Fatalf("failed to prepare lid map db: %v", err)
+	}
+
+	if _, err := ms.db.Exec(`
+		ALTER TABLE messages ADD COLUMN later_column TEXT;
+		INSERT INTO chats (jid) VALUES ('111@lid');
+		INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, deleted_at, quoted_message_id, later_column)
+		VALUES ('m1', '111@lid', 'alice', 'reply', '2026-03-01T10:00:00Z', 0, '2026-03-01T11:00:00Z', 'q1', 'kept');
+	`); err != nil {
+		t.Fatalf("failed to seed message store: %v", err)
+	}
+
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath, testLogger()); err != nil {
+		t.Fatalf("migration failed: %v", err)
+	}
+
+	var deletedAt, quotedID, later sql.NullString
+	if err := ms.db.QueryRow(`
+		SELECT deleted_at, quoted_message_id, later_column
+		FROM messages WHERE id = 'm1' AND chat_jid = '222@s.whatsapp.net'
+	`).Scan(&deletedAt, &quotedID, &later); err != nil {
+		t.Fatalf("failed to read migrated message: %v", err)
+	}
+	if !deletedAt.Valid || quotedID.String != "q1" || later.String != "kept" {
+		t.Fatalf("columns lost in migration: deleted_at=%q quoted_message_id=%q later_column=%q",
+			deletedAt.String, quotedID.String, later.String)
+	}
+}
+
 func TestMigrateLegacyLIDChatsToPhoneJIDs_MissingWhatsAppDBIsNoOp(t *testing.T) {
 	ms := newTestMessageStore(t)
 	logger := testLogger()
