@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/verygoodplugins/whatsapp-mcp/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### Features
+
+* **mcp:** rank search_contacts by recent chats and merge duplicates ([#383](https://github.com/verygoodplugins/whatsapp-mcp/issues/383)) ([c8f60cf](https://github.com/verygoodplugins/whatsapp-mcp/commit/c8f60cffa3ecf7de93bd95b7b24eeed8875aaedc))
+
 ## [0.9.0](https://github.com/verygoodplugins/whatsapp-mcp/compare/v0.8.0...v0.9.0) (2026-12-29)
 
 
