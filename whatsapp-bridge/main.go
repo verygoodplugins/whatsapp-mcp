@@ -2106,7 +2106,8 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// Only apply for direct messages (not groups) and only when the stored name is the numeric JID user.
 	if !msg.Info.IsFromMe && msg.Info.Chat.Server != "g.us" && strings.TrimSpace(msg.Info.PushName) != "" {
 		pushName := strings.TrimSpace(msg.Info.PushName)
-		if name == "" || name == msg.Info.Chat.User {
+		// In a LID chat the fallback name is the resolved phone number, not the LID.
+		if name == "" || name == msg.Info.Chat.User || name == resolvedChat.User {
 			logger.Infof("Updating chat name from PushName for %s: %s -> %s", chatJID, name, pushName)
 			name = pushName
 		}
