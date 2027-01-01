@@ -276,7 +276,8 @@ func TestSendWebhookOmitsBridgeTokenOnImplicitDefaultURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("WEBHOOK_URL", "") // explicitly unset — exercise the fallback path
+	t.Setenv("WEBHOOK_URL", "")         // explicitly unset — exercise the fallback path
+	t.Setenv("WEBHOOK_ENABLED", "true") // the fallback is opt-in
 	setDefaultWebhookURL(t, srv.URL)
 	setWebhookAuthToken(t, token)
 
@@ -352,5 +353,34 @@ func TestSendWebhookSerializesNativeMentionAndQuotedOrigin(t *testing.T) {
 	}
 	if len(payload.MentionedJIDs) != 1 || payload.MentionedJIDs[0] != "491742555497@s.whatsapp.net" {
 		t.Fatalf("mentionedJids = %#v", payload.MentionedJIDs)
+	}
+}
+
+// Without WEBHOOK_URL or WEBHOOK_ENABLED, nothing is sent: the default URL is an
+// unvetted local port, and any process bound there would receive every message.
+func TestSendWebhookOffByDefaultWithoutURL(t *testing.T) {
+	var received bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	unsetWebhookEnabled(t)
+	t.Setenv("WEBHOOK_URL", "")
+	setDefaultWebhookURL(t, srv.URL)
+
+	SendWebhook("123@s.whatsapp.net", "hi", "123@s.whatsapp.net", false, "", "", "", nil, nil)
+
+	if received {
+		t.Fatal("webhook delivered to the default URL without opt-in")
+	}
+}
+
+func TestWebhooksEnabledWhenURLConfigured(t *testing.T) {
+	unsetWebhookEnabled(t)
+	t.Setenv("WEBHOOK_URL", "http://127.0.0.1:9/hook")
+	if !webhooksEnabled() {
+		t.Fatal("expected webhooks enabled when WEBHOOK_URL is set")
 	}
 }

@@ -76,8 +76,12 @@ type WebhookPayload struct {
 // webhooksEnabled reports whether webhook processing is enabled. Keep this
 // separate from sendWebhookPayload so media callers can avoid their webhook-only
 // file work when delivery is disabled.
+//
+// Default: on only when WEBHOOK_URL is set. Without it the bridge would POST every
+// message (and media bytes) to defaultWebhookURL, an address nobody vetted, so any
+// local process that binds that port could read all incoming messages.
 func webhooksEnabled() bool {
-	return getEnvBool("WEBHOOK_ENABLED", true)
+	return getEnvBool("WEBHOOK_ENABLED", os.Getenv("WEBHOOK_URL") != "")
 }
 
 // sendWebhookPayload marshals and POSTs a WebhookPayload to the configured webhook URL.
