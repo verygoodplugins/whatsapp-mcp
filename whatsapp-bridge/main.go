@@ -96,6 +96,9 @@ type Message struct {
 type MessageStore struct {
 	db   *sql.DB
 	waDB *sql.DB // whatsmeow's DB for contact name resolution fallback
+
+	renameMu  sync.Mutex
+	renamedAt map[string]time.Time // group JID -> time of the last live rename
 }
 
 type ChatEphemeralSettings struct {
@@ -3261,15 +3264,7 @@ func main() {
 			}
 
 		case *events.GroupInfo:
-			if v.Ephemeral != nil {
-				expiration := uint32(0)
-				if v.Ephemeral.IsEphemeral {
-					expiration = v.Ephemeral.DisappearingTimer
-				}
-				if err := messageStore.UpdateChatEphemeralSettings(v.JID.String(), expiration, v.Timestamp.Unix()); err != nil {
-					logger.Warnf("Failed to store group ephemeral settings for %s: %v", v.JID, err)
-				}
-			}
+			handleGroupInfo(messageStore, v, logger)
 
 		case *events.CallOffer:
 			// 1:1 incoming call. call_type defaults to "voice"; CallOffer
@@ -3658,6 +3653,8 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 			// store loop below skips; using its timestamp floated the chat to
 			// the top of list_chats with no row behind it.
 			if newest, ok := newestStorableHistoryTimestamp(messages); ok {
+				// Picked before StoreChat advances last_message_time.
+				name = historyChatName(messageStore, resolved, conversation, name, newest, logger)
 				_ = messageStore.StoreChat(chatJID, name, newest)
 			}
 			// Backfill read state only when WhatsApp explicitly reports unread
