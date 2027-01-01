@@ -2,6 +2,7 @@ import json
 import os
 import os.path
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -469,7 +470,7 @@ def get_sender_name(sender_jid: str) -> str:
     except (sqlite3.Error, FileNotFoundError) as e:
         # Name enrichment must never break a result that was already read;
         # the primary read tools surface a missing store loudly on their own.
-        print(f"Database error while getting sender name: {e}")
+        print(f"Database error while getting sender name: {e}", file=sys.stderr)
         return sender_jid
     finally:
         if "conn" in locals():
@@ -493,7 +494,7 @@ def format_message(message: Message, show_chat_info: bool = True) -> None:
         sender_name = get_sender_name(message.sender) if not message.is_from_me else "Me"
         output += f"From: {sender_name}: {content_prefix}{message.content}\n"
     except Exception as e:
-        print(f"Error formatting message: {e}")
+        print(f"Error formatting message: {e}", file=sys.stderr)
     return output
 
 
@@ -639,7 +640,7 @@ def list_messages(
         return [msg_to_dict(msg) for msg in result]
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return []
     finally:
         if "conn" in locals():
@@ -743,7 +744,7 @@ def get_message_context(message_id: str, before: int = 5, after: int = 5) -> Mes
         return MessageContext(message=target_message, before=before_messages, after=after_messages)
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         raise
     finally:
         if "conn" in locals():
@@ -851,7 +852,7 @@ def list_chats(
         return result
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return []
     finally:
         if "conn" in locals():
@@ -892,7 +893,7 @@ def search_contacts(query: str) -> list[dict[str, Any]]:
                 contact = Contact(phone_number=jid.split("@")[0], name=name, jid=jid)
                 result.append(contact_to_dict(contact))
     except sqlite3.Error as e:
-        print(f"Database error (messages.db): {e}")
+        print(f"Database error (messages.db): {e}", file=sys.stderr)
     finally:
         if "conn" in locals():
             conn.close()
@@ -923,7 +924,7 @@ def search_contacts(query: str) -> list[dict[str, Any]]:
                     contact = Contact(phone_number=their_jid.split("@")[0], name=name, jid=their_jid)
                     result.append(contact_to_dict(contact))
         except sqlite3.Error as e:
-            print(f"Database error (whatsapp.db): {e}")
+            print(f"Database error (whatsapp.db): {e}", file=sys.stderr)
         finally:
             if "conn2" in locals():
                 conn2.close()
@@ -987,7 +988,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str
         return result
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return []
     finally:
         if "conn" in locals():
@@ -1050,7 +1051,7 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
         return msg_to_dict(message)
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return None
     finally:
         if "conn" in locals():
@@ -1105,7 +1106,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> dict[str, Any]
         return chat_to_dict(chat)
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return None
     finally:
         if "conn" in locals():
@@ -1153,7 +1154,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any] | Non
         return chat_to_dict(chat)
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
         return None
     finally:
         if "conn" in locals():
@@ -1408,21 +1409,21 @@ def download_media(message_id: str, chat_jid: str) -> str | None:
             result = response.json()
             if result.get("success", False):
                 path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
+                print(f"Media downloaded successfully: {path}", file=sys.stderr)
                 return path
             else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
+                print(f"Download failed: {result.get('message', 'Unknown error')}", file=sys.stderr)
                 return None
         else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
+            print(f"Error: HTTP {response.status_code} - {response.text}", file=sys.stderr)
             return None
 
     except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
+        print(f"Request error: {str(e)}", file=sys.stderr)
         return None
     except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
+        print(f"Error parsing response: {response.text}", file=sys.stderr)
         return None
     except Exception as e:
-        print(f"Unexpected error: {str(e)}")
+        print(f"Unexpected error: {str(e)}", file=sys.stderr)
         return None
