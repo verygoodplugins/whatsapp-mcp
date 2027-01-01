@@ -17,6 +17,7 @@ from mcp_config import resolve_host, resolve_port, resolve_transport
 from parent_watchdog import install_stdio_parent_watchdog
 from whatsapp import (
     MESSAGES_DB_PATH,
+    CallResult,
     msg_to_dict,
 )
 from whatsapp import (
@@ -39,6 +40,9 @@ from whatsapp import (
 )
 from whatsapp import (
     get_sender_name as whatsapp_get_sender_name,
+)
+from whatsapp import (
+    list_calls as whatsapp_list_calls,
 )
 from whatsapp import (
     list_chats as whatsapp_list_chats,
@@ -252,6 +256,26 @@ def get_last_interaction(jid: str) -> dict[str, Any]:
     in another chat. Returns an empty object if none was found."""
     message = whatsapp_get_last_interaction(jid)
     return message if message else {}
+
+
+@mcp.tool()
+def list_calls(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: CallResult | None = None,
+    limit: int = 50,
+    page: int = 0,
+) -> list[dict[str, Any]]:
+    """List stored WhatsApp voice and video calls, newest first.
+
+    Filter by phone or JID, exclusive ISO-8601 start times (UTC if unspecified), or result.
+    Use ended for completed calls and answered for ongoing calls. Outgoing calls and talk
+    time depend on phone sync. Missing duration means unknown. Max 500 per page.
+    """
+    limit = max(1, min(limit, 500))
+    page = max(0, page)
+    return whatsapp_list_calls(jid=jid, after=after, before=before, result=result, limit=limit, page=page)
 
 
 @mcp.tool()
