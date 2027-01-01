@@ -154,7 +154,7 @@ Search contacts by name or phone number. Each person is returned once, even when
 - `query` (required): Name or phone number to search. Phone numbers match with or without `+`, spaces and punctuation.
 - `limit` (optional): Maximum results, 1 to 50 (default 5)
 
-**Returns** `name`, `phone_number`, `jid` and `last_active` for each person. `last_active` is null when there is no chat with them, and `phone_number` is null when only their LID is known. If nothing matches, close spellings of saved or chatted contacts are returned with `approximate: true` ("Brian" finds "Bryan").
+**Returns** `name`, `phone_number`, `jid` and `last_active` for each person. `jid` is the one their chat is stored under, so it works in `get_chat` and `list_messages`. `last_active` is null when there is no chat with them, and `phone_number` is null when only their LID is known. If nothing matches, close spellings of saved or chatted contacts are returned with `approximate: true` ("Brian" finds "Bryan").
 
 **Natural Language Examples:**
 

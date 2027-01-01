@@ -884,7 +884,10 @@ def _parse_activity(value: str | None) -> datetime | None:
 class _Person:
     """Everything both stores know about one person, merged across phone and LID."""
 
+    # The JID their latest chat is stored under, which chat lookups need;
+    # without a chat, the phone JID when it is known.
     jid: str
+    phone: str | None = None
     jids: set[str] = field(default_factory=set)
     saved_name: str | None = None
     names: list[str] = field(default_factory=list)
@@ -930,9 +933,9 @@ def _load_people() -> list[_Person]:
         user, _, server = jid.partition("@")
         if server not in ("s.whatsapp.net", "lid"):
             return None  # groups, broadcast lists, channels
-        phone = phone_by_lid.get(user) if server == "lid" else None
+        phone = phone_by_lid.get(user) if server == "lid" else user
         key = f"{phone}@s.whatsapp.net" if phone else jid
-        person = people.setdefault(key, _Person(jid=key))
+        person = people.setdefault(key, _Person(jid=key, phone=phone))
         person.jids.update((key, jid))
         return person
 
@@ -942,6 +945,7 @@ def _load_people() -> list[_Person]:
             active = _parse_activity(last_message_time)
             if active and (person.last_active is None or active > person.last_active):
                 person.last_active = active
+                person.jid = jid
     for jid, full_name, *other_names in contacts:
         if person := person_for(jid):
             person.saved_name = person.saved_name or full_name or None
@@ -964,38 +968,38 @@ def _name_match(person: _Person, query: str) -> int:
     return best
 
 
-def _number_matches(person: _Person, query: str) -> bool:
-    """Match a full JID, or a phone number however it is punctuated."""
+def _number_match(person: _Person, query: str) -> int:
+    """4 = a full JID or complete number, 3 = part of their phone number, 0 = no match."""
     if "@" in query:
-        return query in person.jids
+        return 4 if query in person.jids else 0
     if not re.fullmatch(r"[\d\s()+./-]+", query):
-        return False
+        return 0
     # Leading zeros are a trunk or international prefix, which JIDs never have.
     digits = re.sub(r"\D", "", query).lstrip("0")
     if not digits:
-        return False
-    return any(
-        digits in user if server == "s.whatsapp.net" else digits == user
-        for user, _, server in (jid.partition("@") for jid in person.jids)
-    )
+        return 0
+    if any(digits == jid.partition("@")[0] for jid in person.jids):
+        return 4
+    return 3 if digits in (person.phone or "") else 0
 
 
 def _sounds_like(person: _Person, words: list[str]) -> bool:
-    """Whether every query word is a near-spelling of some word in one of the person's names."""
-    return any(
-        all(difflib.get_close_matches(word, re.findall(r"\w+", name.casefold()), 1, 0.76) for word in words)
-        for name in person.names
-    )
+    """Whether one of the person's names has a near-spelling of every query word. Numbers must be exact."""
+
+    def near(word: str, name_words: list[str]) -> bool:
+        cutoff = 1.0 if any(c.isdigit() for c in word) else 0.76
+        return bool(difflib.get_close_matches(word, name_words, 1, cutoff))
+
+    return any(all(near(word, re.findall(r"\w+", name.casefold())) for word in words) for name in person.names)
 
 
 def search_contacts(query: str, limit: int = 5) -> list[dict[str, Any]]:
     """Find people by name or phone number, most recently active chat first.
 
-    One person can be stored under a phone JID and a LID; they are returned once,
-    under the phone JID when it is known. whatsmeow also stores every member of
-    every shared group, so people we have a chat with rank above those we don't.
-    When nothing matches, close spellings of known people are returned instead,
-    marked approximate.
+    One person can be stored under a phone JID and a LID; they are returned once.
+    whatsmeow also stores every member of every shared group, so people we have a
+    chat with rank above those we don't. When nothing matches, close spellings of
+    known people are returned instead, marked approximate.
     """
     query = query.strip().casefold()
     if not query:
@@ -1009,25 +1013,23 @@ def search_contacts(query: str, limit: int = 5) -> list[dict[str, Any]]:
 
     matches: list[tuple[int, _Person]] = []
     for person in people:
-        strength = 3 if _number_matches(person, query) else _name_match(person, query)
+        strength = _number_match(person, query) or _name_match(person, query)
         if strength:
             matches.append((strength, person))
 
     approximate = False
-    if not matches and (words := re.findall(r"[^\W\d]+", query)):
+    if not matches and "@" not in query and any(c.isalpha() for c in query):
         approximate = True
+        words = re.findall(r"\w+", query)
         matches = [(0, p) for p in people if (p.last_active or p.saved_name) and _sounds_like(p, words)]
 
     never = datetime.min.replace(tzinfo=UTC)
     matches.sort(key=lambda m: m[1].name.casefold())
-    matches.sort(key=lambda m: (m[1].last_active is not None, m[0], m[1].last_active or never), reverse=True)
+    matches.sort(key=lambda m: (m[0] == 4, m[1].last_active is not None, m[0], m[1].last_active or never), reverse=True)
 
     result = []
     for _, person in matches[: max(limit, 0)]:
-        user, _, server = person.jid.partition("@")
-        contact = contact_to_dict(
-            Contact(phone_number=None if server == "lid" else user, name=person.name, jid=person.jid)
-        )
+        contact = contact_to_dict(Contact(phone_number=person.phone, name=person.name, jid=person.jid))
         contact["last_active"] = person.last_active.isoformat() if person.last_active else None
         if approximate:
             contact["approximate"] = True

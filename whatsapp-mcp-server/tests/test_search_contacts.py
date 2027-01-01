@@ -117,6 +117,25 @@ def test_activity_on_the_lid_chat_counts_for_the_person(store):
     assert names("dana") == ["Dana Lid", "Dana Phone"]
 
 
+def test_jid_is_the_one_the_chat_is_stored_under(store):
+    # get_chat and list_messages match the stored JID exactly.
+    store.contact("15551110001@s.whatsapp.net", full="Dana")
+    store.chat("900000000000001@lid", "Dana", "2026-12-31 10:00:00+00:00")
+    store.lid("900000000000001", "15551110001")
+
+    [contact] = whatsapp.search_contacts("dana")
+
+    assert contact["jid"] == "900000000000001@lid"
+    assert contact["phone_number"] == "15551110001"
+
+
+def test_a_complete_number_beats_a_longer_one_that_contains_it(store):
+    store.contact("15551110001@s.whatsapp.net", full="Exact")
+    store.chat("4915551110001@s.whatsapp.net", "Longer", "2026-12-31 10:00:00+00:00")
+
+    assert names("+1 555 111 0001") == ["Exact", "Longer"]
+
+
 def test_results_are_capped_after_ranking(store):
     # Sixty strangers from groups must not push out the one real chat.
     for i in range(60):
@@ -185,6 +204,14 @@ def test_a_wrong_surname_does_not_return_everyone_with_the_first_name(store):
     store.chat("15551110001@s.whatsapp.net", "Chris Jones", "2026-12-31 10:00:00+00:00")
 
     assert names("Chris Vandermeer") == []
+
+
+@pytest.mark.parametrize("query", ["900000000000002@lid", "Studio 24"])
+def test_close_spellings_never_swap_an_identifier_or_number(store, query):
+    store.contact("15551110001@s.whatsapp.net", full="Lida")
+    store.contact("15551110002@s.whatsapp.net", full="Studio 54")
+
+    assert names(query) == []
 
 
 def test_close_spellings_ignore_strangers_from_groups(store):
