@@ -283,3 +283,34 @@ func TestLiveCallTimestampsStoredInUTC(t *testing.T) {
 		t.Errorf("duration = %v, want 30", dur)
 	}
 }
+
+// A record without a duration must not read as a call with zero talk time.
+func TestStoreCallLogRow_MissingDurationIsNull(t *testing.T) {
+	for name, tc := range map[string]struct {
+		duration *int64
+		want     sql.NullInt64
+	}{
+		"missing": {nil, sql.NullInt64{}},
+		"zero":    {proto.Int64(0), sql.NullInt64{Valid: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			rec := connectedRecord("D1", "15550000001@s.whatsapp.net", time.Unix(1764500000, 0), 0)
+			rec.Duration = tc.duration
+			row, ok := newCallLogRow(rec, nil)
+			if !ok {
+				t.Fatal("record was skipped")
+			}
+			if err := ms.StoreCallLogRow(row); err != nil {
+				t.Fatal(err)
+			}
+			var got sql.NullInt64
+			if err := ms.db.QueryRow("SELECT duration_sec FROM calls WHERE call_id = 'D1'").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("duration_sec = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

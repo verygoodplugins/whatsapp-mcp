@@ -59,7 +59,7 @@ type callLogRow struct {
 	callType    string
 	isGroup     bool
 	result      string
-	durationSec int64
+	durationSec sql.NullInt64 // NULL when the record has no duration
 }
 
 // callLogTimes reads a record's startTime and duration. The unit isn't
@@ -135,7 +135,7 @@ func newCallLogRow(rec *waSyncAction.CallLogRecord, isSelf func(types.JID) bool)
 		isFromMe:    !incoming,
 		callType:    "voice",
 		result:      callLogResult(rec.CallResult, incoming),
-		durationSec: duration,
+		durationSec: sql.NullInt64{Int64: duration, Valid: rec.Duration != nil},
 	}
 	if rec.GetIsVideo() {
 		row.callType = "video"
@@ -184,8 +184,8 @@ func (store *MessageStore) StoreCallLogRow(row callLogRow) error {
 	var ts, endedAt interface{}
 	if !row.timestamp.IsZero() {
 		ts = row.timestamp
-		if row.durationSec > 0 {
-			endedAt = row.timestamp.Add(time.Duration(row.durationSec) * time.Second)
+		if row.durationSec.Int64 > 0 {
+			endedAt = row.timestamp.Add(time.Duration(row.durationSec.Int64) * time.Second)
 		}
 	}
 	if _, err := store.db.Exec(
