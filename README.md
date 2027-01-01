@@ -319,6 +319,23 @@ The bridge checks the converted file against the same allowed media roots as
 `send_file`. If the temporary directory is outside those roots, convert to
 Opus `.ogg` in the outbox first.
 
+#### `send_sticker`
+
+Re-send a sticker from an existing sticker message as a real WhatsApp sticker
+(`send_file` would deliver a `.webp` as an image). Animated stickers stay
+animated. Sound stickers keep their sound: the bridge stores the sticker's audio
+reference when it arrives (`messages.sticker_audio`) and re-uploads it with the
+sticker. Sound stickers received before this was added are sent without sound.
+
+**Parameters:**
+
+- `recipient` (required): Phone number or group JID
+- `message_id` (required): ID of a message whose `media_type` is `sticker`
+- `chat_jid` (required): JID of the chat containing that message
+
+The bridge reads only its own stored media for that message (`/api/send-sticker`),
+so no media-root change is needed. Non-sticker messages are rejected.
+
 #### `download_media`
 
 Download media from a received message. Returns the **local file path**, which
@@ -974,6 +991,7 @@ flowchart LR
     subgraph GoAPI["Go Bridge REST API"]
         direction TB
         SEND["/api/send"]
+        STICKER["/api/send-sticker"]
         READ["/api/mark-read"]
         DOWN["/api/download"]
         REACT["/api/react"]
