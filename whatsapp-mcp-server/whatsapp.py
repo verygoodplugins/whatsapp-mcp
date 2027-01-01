@@ -640,7 +640,7 @@ def list_messages(
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return []
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -852,7 +852,7 @@ def list_chats(
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return []
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -893,6 +893,7 @@ def search_contacts(query: str) -> list[dict[str, Any]]:
                 result.append(contact_to_dict(contact))
     except sqlite3.Error as e:
         print(f"Database error (messages.db): {e}")
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -924,6 +925,7 @@ def search_contacts(query: str) -> list[dict[str, Any]]:
                     result.append(contact_to_dict(contact))
         except sqlite3.Error as e:
             print(f"Database error (whatsapp.db): {e}")
+            raise
         finally:
             if "conn2" in locals():
                 conn2.close()
@@ -988,7 +990,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> list[dict[str
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return []
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -1051,7 +1053,7 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return None
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -1106,7 +1108,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True) -> dict[str, Any]
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return None
+        raise
     finally:
         if "conn" in locals():
             conn.close()
@@ -1154,7 +1156,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any] | Non
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return None
+        raise
     finally:
         if "conn" in locals():
             conn.close()
