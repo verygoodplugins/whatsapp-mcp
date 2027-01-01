@@ -928,6 +928,7 @@ def _load_people() -> list[_Person]:
         print(f"Database error (whatsapp.db): {e}", file=sys.stderr)
 
     people: dict[str, _Person] = {}
+    chat_jids = {jid for jid, _, _ in chats}
 
     def person_for(jid: str) -> _Person | None:
         user, _, server = jid.partition("@")
@@ -945,6 +946,8 @@ def _load_people() -> list[_Person]:
             active = _parse_activity(last_message_time)
             if active and (person.last_active is None or active > person.last_active):
                 person.last_active = active
+                person.jid = jid
+            elif person.jid not in chat_jids:
                 person.jid = jid
     for jid, full_name, *other_names in contacts:
         if person := person_for(jid):
@@ -974,13 +977,16 @@ def _number_match(person: _Person, query: str) -> int:
         return 4 if query in person.jids else 0
     if not re.fullmatch(r"[\d\s()+./-]+", query):
         return 0
-    # Leading zeros are a trunk or international prefix, which JIDs never have.
-    digits = re.sub(r"\D", "", query).lstrip("0")
+    digits = re.sub(r"\D", "", query)
     if not digits:
         return 0
-    if any(digits == jid.partition("@")[0] for jid in person.jids):
+    # A trunk or international prefix, which JIDs never have. In a short
+    # fragment the zeros may be part of the number, so they stay.
+    unprefixed = digits.lstrip("0")
+    if any(unprefixed == jid.partition("@")[0] for jid in person.jids):
         return 4
-    return 3 if digits in (person.phone or "") else 0
+    phone = person.phone or ""
+    return 3 if digits in phone or (len(unprefixed) >= 6 and unprefixed in phone) else 0
 
 
 def _sounds_like(person: _Person, words: list[str]) -> bool:

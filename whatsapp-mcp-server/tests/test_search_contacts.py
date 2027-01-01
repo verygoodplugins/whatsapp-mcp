@@ -129,6 +129,26 @@ def test_jid_is_the_one_the_chat_is_stored_under(store):
     assert contact["phone_number"] == "15551110001"
 
 
+def test_jid_opens_a_stored_chat_that_has_no_activity(store):
+    # The bridge can store a chat's name before any message in it.
+    store.contact("15551110001@s.whatsapp.net", full="Dana")
+    store.chat("900000000000001@lid", "Dana", None)
+    store.lid("900000000000001", "15551110001")
+
+    [contact] = whatsapp.search_contacts("dana")
+
+    assert contact["jid"] == "900000000000001@lid"
+    assert contact["last_active"] is None
+
+
+def test_zeros_in_part_of_a_number_are_kept(store):
+    store.contact("15551110000@s.whatsapp.net", full="Zeros")
+    store.contact("15552223331@s.whatsapp.net", full="Other")
+
+    assert names("0000") == ["Zeros"]
+    assert names("0001") == []
+
+
 def test_a_complete_number_beats_a_longer_one_that_contains_it(store):
     store.contact("15551110001@s.whatsapp.net", full="Exact")
     store.chat("4915551110001@s.whatsapp.net", "Longer", "2026-12-31 10:00:00+00:00")
