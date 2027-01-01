@@ -13,6 +13,7 @@ from mcp_config import resolve_host, resolve_port, resolve_transport
 from parent_watchdog import install_stdio_parent_watchdog
 from whatsapp import (
     MESSAGES_DB_PATH,
+    CallResult,
     msg_to_dict,
 )
 from whatsapp import (
@@ -325,33 +326,15 @@ def list_calls(
     jid: str | None = None,
     after: str | None = None,
     before: str | None = None,
-    result: str | None = None,
+    result: CallResult | None = None,
     limit: int = 50,
     page: int = 0,
 ) -> list[dict[str, Any]]:
-    """List WhatsApp voice and video calls, newest first. Messages tools don't include calls.
+    """List stored WhatsApp voice and video calls, newest first.
 
-    To find when you last spoke with someone by phone: jid + result="ended" + limit=1.
-
-    Coverage: incoming calls are recorded live since the bridge was linked.
-    Outgoing calls, with talk time, come from the phone's own call log when the
-    phone syncs it (rows with source="call_log"). Incoming calls usually have no
-    talk time: duration_sec is null, but the call still happened.
-
-    Args:
-        jid: Contact phone number (e.g. "12025551234"), phone JID, LID, or group JID
-        after: ISO-8601 date string; only calls that started after it (no offset = UTC)
-        before: ISO-8601 date string; only calls that started before it (no offset = UTC)
-        result: Only calls with this outcome: ended (connected), answered (ongoing),
-            missed, rejected, unanswered (outgoing, not picked up), failed, scheduled,
-            unknown (call log gave no outcome), in_progress
-        limit: Max calls to return (default 50, max 500)
-        page: Page number for pagination (default 0)
-
-    Returns:
-        Calls with call_id, timestamp (UTC), chat_jid, chat_name, caller (incoming only),
-        direction, call_type (voice/video), is_group, result, duration_sec (talk time;
-        null when only live events were seen), ended_at (likewise), reason, source.
+    Filter by phone or JID, exclusive ISO-8601 start times (UTC if unspecified), or result.
+    Use ended for completed calls and answered for ongoing calls. Outgoing calls and talk
+    time depend on phone sync. Missing duration means unknown. Max 500 per page.
     """
     limit = max(1, min(limit, 500))
     page = max(0, page)

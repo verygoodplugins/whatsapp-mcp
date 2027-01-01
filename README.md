@@ -878,12 +878,51 @@ first stored record and the first few skipped ones are logged raw. See
 
 ### Reading calls (`list_calls`)
 
-Newest first. Filters: `jid` (phone number, phone JID, LID or group JID;
-LID-keyed rows match a phone number), `after` / `before` (ISO-8601,
-exclusive; no offset means UTC), `result`, `limit`, `page`. Each call reports `direction`,
-`call_type`, `result`, `chat_name`, `caller` and `source`. `duration_sec` is
-talk time from the phone's call log; it is `null` for `live` rows, whose
-stored duration is only how long the call rang on the linked device.
+Newest first. It reads the local database only, so it works offline.
+
+Filters:
+
+- `jid`: phone number, phone JID, LID or group JID. LID-keyed rows match a phone number.
+- `after` / `before`: call start time, ISO-8601, exclusive. No offset means UTC.
+- `result`: one of the outcomes below.
+- `limit` (default `50`, max `500`) and `page` (from `0`).
+
+| `result` | Meaning |
+| --- | --- |
+| `ended` | Connected, and over. A `live` row gets this when the ringing stops on the linked device, so the call may still be going on |
+| `answered` | Connected, still ongoing as far as the bridge knows |
+| `in_progress` | Ringing, no outcome seen yet |
+| `missed` | Incoming, not picked up |
+| `rejected` | Declined |
+| `unanswered` | Outgoing, not picked up |
+| `failed` | Could not connect |
+| `scheduled` | Scheduled call |
+| `unknown` | The phone's call log gave no outcome |
+
+Each call has these fields:
+
+| Field | Description |
+| --- | --- |
+| `call_id` | WhatsApp's call ID |
+| `timestamp` | Call start time, with its UTC offset |
+| `chat_jid`, `chat_name` | The contact or group |
+| `caller` | Who called; `null` for outgoing calls |
+| `direction` | `incoming` or `outgoing` |
+| `call_type` | `voice` or `video` |
+| `is_group` | Whether it was a group call |
+| `result` | See above |
+| `duration_sec` | Talk time from the phone's call log. `null` means unknown, `0` means no talk time |
+| `ended_at` | Start time plus talk time, or `null` if unknown |
+| `reason` | Termination reason from WhatsApp, or `null` |
+| `source` | `live` (seen by the bridge) or `call_log` (synced from the phone) |
+
+`duration_sec` and `ended_at` are always `null` for `live` rows: their stored
+values only cover how long the call rang on the linked device.
+
+Examples:
+
+- "When did we last speak by phone?": `list_calls(jid="12025551234", result="ended", limit=1)`
+- "Which calls did I miss this week?": `list_calls(result="missed", after="2026-12-27")`
 
 ### Schema
 

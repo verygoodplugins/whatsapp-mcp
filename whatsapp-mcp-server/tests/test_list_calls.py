@@ -12,6 +12,7 @@ import sqlite3
 import pytest
 
 import whatsapp
+from main import mcp
 
 CHATS = "CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP);"
 CALLS = """
@@ -157,3 +158,10 @@ def test_offset_timestamps_sort_and_filter_by_real_time(tmp_path, monkeypatch, w
     assert [c["call_id"] for c in whatsapp.list_calls(after="2026-11-30 15:45")] == ["C1"]
     # Exclusive at the exact second, whatever the stored offset suffix.
     assert [c["call_id"] for c in whatsapp.list_calls(after="2026-11-30 15:59:43")] == []
+
+
+async def test_result_values_are_in_the_published_schema():
+    (tool,) = [t for t in await mcp.list_tools() if t.name == "list_calls"]
+    options = tool.inputSchema["properties"]["result"]["anyOf"]
+    assert {"type": "null"} in options
+    assert [o["enum"] for o in options if "enum" in o] == [list(whatsapp.CALL_RESULTS)]

@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import requests
 
@@ -1054,7 +1054,7 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
             conn.close()
 
 
-CALL_RESULTS = (
+CallResult = Literal[
     "ended",
     "answered",
     "missed",
@@ -1064,7 +1064,8 @@ CALL_RESULTS = (
     "scheduled",
     "unknown",
     "in_progress",
-)
+]
+CALL_RESULTS: tuple[str, ...] = get_args(CallResult)
 
 
 def _table_columns(cursor: sqlite3.Cursor, table: str) -> set[str]:
