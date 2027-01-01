@@ -541,25 +541,21 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return fmt.Errorf("failed to merge destination chat metadata: %w", err)
 	}
 
-	insertResult, err := tx.Exec(`
-		INSERT OR IGNORE INTO messages (
-			id, chat_jid, sender, content, timestamp, is_from_me,
-			media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length
-		)
+	// Copy every column: a hard-coded list silently drops the ones added later,
+	// and the source rows are deleted right after.
+	var columns, values string
+	if err := tx.QueryRow(`
 		SELECT
-			msg.id,
-			m.phone_jid,
-			msg.sender,
-			msg.content,
-			msg.timestamp,
-			msg.is_from_me,
-			msg.media_type,
-			msg.filename,
-			msg.url,
-			msg.media_key,
-			msg.file_sha256,
-			msg.file_enc_sha256,
-			msg.file_length
+			group_concat('"' || name || '"'),
+			group_concat(CASE name WHEN 'chat_jid' THEN 'm.phone_jid' ELSE 'msg."' || name || '"' END)
+		FROM pragma_table_info('messages');
+	`).Scan(&columns, &values); err != nil {
+		return fmt.Errorf("failed to read messages columns: %w", err)
+	}
+
+	insertResult, err := tx.Exec(`
+		INSERT OR IGNORE INTO messages (` + columns + `)
+		SELECT ` + values + `
 		FROM messages msg
 		JOIN tmp_lid_to_phone m ON m.lid_jid = msg.chat_jid;
 	`)
