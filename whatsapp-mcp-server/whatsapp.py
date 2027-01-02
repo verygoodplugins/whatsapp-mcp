@@ -1,10 +1,13 @@
+import difflib
 import json
 import os
 import os.path
+import re
 import sqlite3
+import sys
 from contextlib import closing
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +169,7 @@ class Chat:
 
 @dataclass
 class Contact:
-    phone_number: str
+    phone_number: str | None
     name: str | None
     jid: str
 
@@ -895,76 +898,185 @@ def list_chats(
             conn.close()
 
 
-def search_contacts(query: str) -> list[dict[str, Any]]:
-    """Search contacts by name or phone number.
+def _connect_whatsmeow_db() -> sqlite3.Connection | None:
+    """Open whatsmeow's store read-only, or return None when there isn't one."""
+    path = Path(WHATSMEOW_DB_PATH).resolve()
+    if not path.is_file():
+        return None
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
-    Searches both the messages.db chats table and whatsmeow's contact store
-    (whatsapp.db) to find contacts. Results are deduplicated by JID.
-    """
-    seen_jids: set[str] = set()
-    result: list[dict[str, Any]] = []
-    # JIDs are all ASCII so LIKE is safe; names use instr() because SQLite's
-    # LOWER() only folds case for ASCII and would drop Unicode matches.
-    jid_pattern = "%" + query + "%"
 
-    # 1) Search messages.db chats table (existing behavior)
+def _parse_activity(value: str | None) -> datetime | None:
+    """Parse chats.last_message_time so values with different offsets compare."""
+    if not value:
+        return None
     try:
-        conn = _connect_messages_db()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT DISTINCT jid, name
-            FROM chats
-            WHERE
-                (instr(LOWER(name), LOWER(?)) > 0 OR instr(name, ?) > 0 OR jid LIKE ?)
-                AND jid NOT LIKE '%@g.us'
-            ORDER BY name, jid
-            LIMIT 50
-        """,
-            (query, query, jid_pattern),
-        )
-        for jid, name in cursor.fetchall():
-            if jid not in seen_jids:
-                seen_jids.add(jid)
-                contact = Contact(phone_number=jid.split("@")[0], name=name, jid=jid)
-                result.append(contact_to_dict(contact))
-    except sqlite3.Error as e:
-        print(f"Database error (messages.db): {e}")
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+@dataclass
+class _Person:
+    """Everything both stores know about one person, merged across phone and LID."""
+
+    # The JID their latest chat is stored under, which chat lookups need;
+    # without a chat, the phone JID when it is known.
+    jid: str
+    phone: str | None = None
+    jids: set[str] = field(default_factory=set)
+    saved_name: str | None = None
+    names: list[str] = field(default_factory=list)
+    last_active: datetime | None = None
+
+    @property
+    def name(self) -> str:
+        return self.saved_name or next(iter(self.names), "")
+
+    def add_name(self, name: str | None) -> None:
+        # The bridge stores a bare number when it knows no name (or our own
+        # number for chats we started), so an all-digit value is not a name.
+        if name and not name.lstrip("+").isdigit() and name not in self.names:
+            self.names.append(name)
+
+
+def _load_people() -> list[_Person]:
+    """Merge chats and whatsmeow contacts into one entry per person."""
+    conn = _connect_messages_db()
+    try:
+        chats = conn.execute("SELECT jid, name, last_message_time FROM chats").fetchall()
     finally:
-        if "conn" in locals():
-            conn.close()
+        conn.close()
 
-    # 2) Search whatsmeow contact store (whatsapp.db)
-    if os.path.exists(WHATSMEOW_DB_PATH):
-        try:
-            conn2 = sqlite3.connect(WHATSMEOW_DB_PATH)
-            cursor2 = conn2.cursor()
-            cursor2.execute(
-                """
-                SELECT their_jid, full_name, push_name, first_name, business_name
-                FROM whatsmeow_contacts
-                WHERE
-                    instr(LOWER(full_name), LOWER(?)) > 0 OR instr(full_name, ?) > 0
-                    OR instr(LOWER(push_name), LOWER(?)) > 0 OR instr(push_name, ?) > 0
-                    OR instr(LOWER(first_name), LOWER(?)) > 0 OR instr(first_name, ?) > 0
-                    OR instr(LOWER(business_name), LOWER(?)) > 0 OR instr(business_name, ?) > 0
-                    OR their_jid LIKE ?
-                LIMIT 50
-            """,
-                (query, query, query, query, query, query, query, query, jid_pattern),
-            )
-            for their_jid, full_name, push_name, first_name, business_name in cursor2.fetchall():
-                if their_jid not in seen_jids:
-                    seen_jids.add(their_jid)
-                    name = full_name or push_name or first_name or business_name or ""
-                    contact = Contact(phone_number=their_jid.split("@")[0], name=name, jid=their_jid)
-                    result.append(contact_to_dict(contact))
-        except sqlite3.Error as e:
-            print(f"Database error (whatsapp.db): {e}")
-        finally:
-            if "conn2" in locals():
-                conn2.close()
+    contacts: list[tuple] = []
+    phone_by_lid: dict[str, str] = {}
+    try:
+        store = _connect_whatsmeow_db()
+        if store:
+            try:
+                contacts = store.execute(
+                    "SELECT their_jid, full_name, push_name, first_name, business_name FROM whatsmeow_contacts"
+                ).fetchall()
+                phone_by_lid = dict(store.execute("SELECT lid, pn FROM whatsmeow_lid_map"))
+            finally:
+                store.close()
+    except sqlite3.Error as e:
+        print(f"Database error (whatsapp.db): {e}", file=sys.stderr)
 
+    people: dict[str, _Person] = {}
+    chat_jids = {jid for jid, _, _ in chats}
+
+    def person_for(jid: str) -> _Person | None:
+        user, _, server = jid.partition("@")
+        if server not in ("s.whatsapp.net", "lid"):
+            return None  # groups, broadcast lists, channels
+        phone = phone_by_lid.get(user) if server == "lid" else user
+        key = f"{phone}@s.whatsapp.net" if phone else jid
+        person = people.setdefault(key, _Person(jid=key, phone=phone))
+        person.jids.update((key, jid))
+        return person
+
+    for jid, name, last_message_time in chats:
+        if person := person_for(jid):
+            person.add_name(name)
+            active = _parse_activity(last_message_time)
+            if active and (person.last_active is None or active > person.last_active):
+                person.last_active = active
+                person.jid = jid
+            elif person.jid not in chat_jids:
+                person.jid = jid
+    for jid, full_name, *other_names in contacts:
+        if person := person_for(jid):
+            person.saved_name = person.saved_name or full_name or None
+            for name in (full_name, *other_names):
+                person.add_name(name)
+    return list(people.values())
+
+
+def _name_match(person: _Person, query: str) -> int:
+    """3 = the query is a whole word of a name, 2 = starts one, 1 = is inside one, 0 = no match."""
+    best = 0
+    for name in person.names:
+        folded = name.casefold()
+        if query not in folded:
+            continue
+        pattern = re.escape(query)
+        if re.search(rf"(?<!\w){pattern}(?!\w)", folded):
+            return 3
+        best = max(best, 2 if re.search(rf"(?<!\w){pattern}", folded) else 1)
+    return best
+
+
+def _number_match(person: _Person, query: str) -> int:
+    """4 = a full JID or complete number, 3 = part of their phone number, 0 = no match."""
+    if "@" in query:
+        return 4 if query in person.jids else 0
+    if not re.fullmatch(r"[\d\s()+./-]+", query):
+        return 0
+    digits = re.sub(r"\D", "", query)
+    if not digits:
+        return 0
+    # A trunk or international prefix, which JIDs never have. In a short
+    # fragment the zeros may be part of the number, so they stay.
+    unprefixed = digits.lstrip("0")
+    if any(unprefixed == jid.partition("@")[0] for jid in person.jids):
+        return 4
+    phone = person.phone or ""
+    return 3 if digits in phone or (len(unprefixed) >= 6 and unprefixed in phone) else 0
+
+
+def _sounds_like(person: _Person, words: list[str]) -> bool:
+    """Whether one of the person's names has a near-spelling of every query word. Numbers must be exact."""
+
+    def near(word: str, name_words: list[str]) -> bool:
+        cutoff = 1.0 if any(c.isdigit() for c in word) else 0.76
+        return bool(difflib.get_close_matches(word, name_words, 1, cutoff))
+
+    return any(all(near(word, re.findall(r"\w+", name.casefold())) for word in words) for name in person.names)
+
+
+def search_contacts(query: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Find people by name or phone number, most recently active chat first.
+
+    One person can be stored under a phone JID and a LID; they are returned once.
+    whatsmeow also stores every member of every shared group, so people we have a
+    chat with rank above those we don't. When nothing matches, close spellings of
+    known people are returned instead, marked approximate.
+    """
+    query = query.strip().casefold()
+    if not query:
+        return []
+
+    try:
+        people = _load_people()
+    except sqlite3.Error as e:
+        print(f"Database error (messages.db): {e}", file=sys.stderr)
+        return []
+
+    matches: list[tuple[int, _Person]] = []
+    for person in people:
+        strength = _number_match(person, query) or _name_match(person, query)
+        if strength:
+            matches.append((strength, person))
+
+    approximate = False
+    if not matches and "@" not in query and any(c.isalpha() for c in query):
+        approximate = True
+        words = re.findall(r"\w+", query)
+        matches = [(0, p) for p in people if (p.last_active or p.saved_name) and _sounds_like(p, words)]
+
+    never = datetime.min.replace(tzinfo=UTC)
+    matches.sort(key=lambda m: m[1].name.casefold())
+    matches.sort(key=lambda m: (m[0] == 4, m[1].last_active is not None, m[0], m[1].last_active or never), reverse=True)
+
+    result = []
+    for _, person in matches[: max(limit, 0)]:
+        contact = contact_to_dict(Contact(phone_number=person.phone, name=person.name, jid=person.jid))
+        contact["last_active"] = person.last_active.isoformat() if person.last_active else None
+        if approximate:
+            contact["approximate"] = True
+        result.append(contact)
     return result
 
 

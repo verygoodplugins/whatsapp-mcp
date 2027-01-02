@@ -84,10 +84,12 @@ PreviewDimension = Annotated[
 
 
 @mcp.tool()
-def search_contacts(query: str) -> list[dict[str, Any]]:
-    """Find WhatsApp contacts by partial name or phone number and return their JIDs."""
-    contacts = whatsapp_search_contacts(query)
-    return contacts
+def search_contacts(query: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Find WhatsApp contacts by partial name or phone number and return their JIDs, one entry per
+    person. The most recent chat comes first and is usually who is meant; last_active is null for
+    people never messaged. approximate marks a close spelling: confirm it before sending."""
+    # Cap limit at 50 to keep broad queries out of the caller's context
+    return whatsapp_search_contacts(query, max(1, min(limit, 50)))
 
 
 @mcp.tool()
