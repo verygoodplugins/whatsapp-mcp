@@ -50,6 +50,9 @@ from whatsapp import (
     mark_messages_read as whatsapp_mark_messages_read,
 )
 from whatsapp import (
+    request_older_messages as whatsapp_request_older_messages,
+)
+from whatsapp import (
     search_contacts as whatsapp_search_contacts,
 )
 from whatsapp import (
@@ -316,6 +319,22 @@ def mark_messages_read(
     """Send WhatsApp read receipts for messages from one sender in one chat.
     Groups require sender_jid (JID or bare phone number). Omit timestamp for the current time or use RFC 3339."""
     success, status_message = whatsapp_mark_messages_read(message_ids, chat_jid, sender_jid, timestamp)
+    return {"success": success, "message": status_message}
+
+
+@mcp.tool()
+def request_older_messages(chat_jid: str, count: int = 50) -> dict[str, Any]:
+    """Ask the phone for 1–500 older messages in a chat with at least one stored message.
+
+    Success means the request was sent. Wait, then check list_messages for
+    earlier timestamps. Request another page only if older messages appeared.
+    Otherwise stop.
+
+    Args:
+        chat_jid: JID of the chat, as returned by list_chats
+        count: Number of messages to request (default 50)
+    """
+    success, status_message = whatsapp_request_older_messages(chat_jid, count)
     return {"success": success, "message": status_message}
 
 
