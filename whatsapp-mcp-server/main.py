@@ -18,6 +18,7 @@ from parent_watchdog import install_stdio_parent_watchdog
 from whatsapp import (
     MESSAGES_DB_PATH,
     msg_to_dict,
+    transcription_context_messages,
 )
 from whatsapp import (
     download_media as whatsapp_download_media,
@@ -398,10 +399,13 @@ def view_media(
 
 
 @mcp.tool()
-def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dict[str, Any]:
+def transcribe_audio(
+    message_id: str, chat_jid: str, force: bool = False, use_chat_context: bool = False
+) -> dict[str, Any]:
     """Transcribe a WhatsApp voice note locally with whisper.cpp or upload audio to the configured
     transcription endpoint. Saves text in empty message content for list_messages. Reuses stored
-    transcripts unless force=true."""
+    transcripts unless force=true. Set use_chat_context=true to give local whisper.cpp a glossary
+    from nearby messages in this chat. The HTTP provider never receives the glossary."""
     if not force:
         existing = transcription.stored_transcript(MESSAGES_DB_PATH, message_id, chat_jid)
         if existing:
@@ -428,8 +432,11 @@ def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dic
     try:
         provider = transcription.provider_name()
         model = transcription.configured_model(provider)
+        prompt = ""
+        if use_chat_context and provider == "whisper_cpp":
+            prompt = transcription.glossary_prompt(transcription_context_messages(message_id, chat_jid))
         with tempfile.TemporaryDirectory() as work_dir:
-            text = transcription.transcribe_file(file_path, work_dir, model=model, provider=provider)
+            text = transcription.transcribe_file(file_path, work_dir, model=model, provider=provider, prompt=prompt)
     except transcription.TranscriptionError as exc:
         return {"success": False, "message": str(exc)}
 
